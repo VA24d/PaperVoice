@@ -11,9 +11,14 @@ struct EquationView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                equationContent
-                    .padding(.vertical, 6)
+            // Shrink wide equations to fit the column (down to 72%); scroll only beyond that.
+            ViewThatFits(in: .horizontal) {
+                equationContent(scale: 1.0).padding(.vertical, 6)
+                equationContent(scale: 0.86).padding(.vertical, 6)
+                equationContent(scale: 0.72).padding(.vertical, 6)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    equationContent(scale: 0.72).padding(.vertical, 6)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -32,13 +37,13 @@ struct EquationView: View {
     }
 
     @ViewBuilder
-    private var equationContent: some View {
+    private func equationContent(scale: Double) -> some View {
         if let latex = equation.latex,
            !latex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            InlineMathCache.canParse(latex) {
             SwiftMathDisplayView(
                 latex: latex,
-                fontSize: CGFloat(fontSize * 1.05),
+                fontSize: CGFloat(fontSize * 1.05 * scale),
                 textColor: theme.uiTextColor
             )
             .fixedSize()

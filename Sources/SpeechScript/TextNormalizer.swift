@@ -69,8 +69,8 @@ public enum TextNormalizer {
     private static let specialTermRules: [(pattern: String, template: String)] = [
         (#"(?<![A-Za-z0-9])C#(?![A-Za-z0-9])"#, "C sharp"),
         (#"(?<![A-Za-z0-9])C\+\+(?![A-Za-z0-9])"#, "C plus plus"),
-        (#"(?i)(?<![A-Za-z0-9])(macro|micro|weighted)-F1(?![A-Za-z0-9])"#, "$1 F 1"),
-        (#"(?<![A-Za-z0-9])F1(?![A-Za-z0-9])"#, "F 1"),
+        (#"(?i)(?<![A-Za-z0-9])(macro|micro|weighted)-F[1₁](?![A-Za-z0-9])"#, "$1 F 1"),
+        (#"(?<![A-Za-z0-9])F[1₁](?![A-Za-z0-9])"#, "F 1"),
     ]
 
     private static let symbolRules: [(pattern: String, replacement: String)] = [
@@ -94,6 +94,8 @@ public enum TextNormalizer {
         ("∑", " sum "),
         ("∏", " product "),
         ("√", " square root of "),
+        ("->", " to "),
+        ("<-", " from "),
         ("<=", " less than or equal to "),
         (">=", " greater than or equal to "),
         ("!=", " not equal to "),
@@ -118,6 +120,9 @@ public enum TextNormalizer {
             return trimmed.isEmpty ? raw : "link" + trailing
         })
 
+        // 1b. snake_case identifiers -> spaced words ("item_num" -> "item num")
+        rules.append(RegexReplacement(#"(?<=[A-Za-z0-9])_+(?=[A-Za-z0-9])"#, template: " "))
+
         // 2. Special tech/metric tokens
         for rule in specialTermRules {
             rules.append(RegexReplacement(rule.pattern, template: rule.template))
@@ -137,6 +142,9 @@ public enum TextNormalizer {
                                       template: "$1 to $2"))
         rules.append(RegexReplacement(#"(?<![A-Za-z0-9.-])(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9.-])"#,
                                       template: "$1 to $2"))
+        // Remaining em-dashes or spaced en-dashes between words -> comma pause
+        rules.append(RegexReplacement(#"\s*—\s*"#, template: ", "))
+        rules.append(RegexReplacement(#"\s+–\s+"#, template: ", "))
 
         // 5. Numbers with suffixes (%, k/K, M, B)
         rules.append(RegexReplacement(#"(\d+(?:\.\d+)?)\s*%"#) { match, source in

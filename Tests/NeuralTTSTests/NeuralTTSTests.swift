@@ -1,4 +1,121 @@
+import Foundation
+import PaperModel
 import Testing
 @testable import NeuralTTS
 
-@Test func placeholder() {}
+@Suite("NeuralTTS")
+struct NeuralTTSTests {
+
+    @Test("AppleSpeechEngine synthesizes Hello world to non-empty mono Float PCM")
+    func appleSpeechSynthesizesHelloWorld() async throws {
+        let engine = AppleSpeechEngine()
+        let state = await engine.state()
+        #expect(state == .ready)
+
+        let voices = await engine.voices()
+        guard let voice = voices.first else {
+            // Skip cleanly on headless environments without speech voices installed.
+            return
+        }
+
+        // Verify sorting: premium <= enhanced <= default
+        let rank: [String: Int] = ["premium": 0, "enhanced": 1, "default": 2]
+        let ranks = voices.map { rank[$0.quality] ?? 3 }
+        #expect(ranks == ranks.sorted())
+
+        let audio = try await engine.synthesize("Hello world.", voiceID: voice.id, speed: 1.0)
+        #expect(!audio.samples.isEmpty)
+        #expect(audio.sampleRate > 0)
+        #expect(audio.duration > 0)
+    }
+
+    @Test("KokoroEngine reports .notInstalled for an empty directory")
+    func kokoroStateNotInstalledOnEmptyDir() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PaperVoice-KokoroEmpty-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let engine = KokoroEngine(modelDirectory: tempDir)
+        let state = await engine.state()
+        #expect(state == .notInstalled)
+
+        let voices = await engine.voices()
+        let ids = Set(voices.map(\.id))
+        #expect(ids.contains("af_heart"))
+        #expect(ids.contains("af_bella"))
+        #expect(ids.contains("am_michael"))
+        #expect(ids.contains("bf_emma"))
+        #expect(voices.allSatisfy { $0.quality == "neural" })
+
+        await #expect(throws: NeuralTTSError.modelNotInstalled) {
+            _ = try await engine.synthesize("Hello world.", voiceID: "af_heart", speed: 1.0)
+        }
+    }
+
+    @Test("TextChunker keeps chunks under limit and never splits words")
+    func textChunkerRespectsLimitAndWords() {
+        let sample = """
+        Modern scientific papers frequently combine dense mathematical notation, empirical evaluations, \
+        and multi-clause prose; however, neural text-to-speech models enforce strict input token limits. \
+        When a long sentence appears without periods, the splitter should break cleanly at semicolons, \
+        colons, or commas before falling back to whitespace, and it must never cut any individual word \
+        in half—even near numbers like 3.14159 or identifiers like arXiv:2504.04699.
+        """
+        let limit = 90
+        let chunks = TextChunker.split(sample, maxCharacters: limit)
+
+        #expect(chunks.count > 1)
+        for chunk in chunks {
+            #expect(!chunk.isEmpty)
+            #expect(chunk.count <= limit)
+        }
+
+        let originalWords = sample.split(whereSeparator: \.isWhitespace).map(String.init)
+        let chunkedWords = chunks.flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+        #expect(chunkedWords == originalWords)
+    }
+
+    @Test("TextChunker prefers clause boundaries over mid-clause whitespace")
+    func textChunkerPrefersClauseBoundaries() {
+        let text = "First clause ends here, and the second clause continues for quite a while before stopping."
+        let chunks = TextChunker.split(text, maxCharacters: 45)
+        #expect(chunks.first == "First clause ends here,")
+        for chunk in chunks {
+            #expect(chunk.count <= 45)
+        }
+    }
+
+    @Test("Lexicon applies pronunciation overrides at word boundaries")
+    func lexiconAppliesOverrides() {
+        let lexicon = Lexicon.default
+        let input = "See arXiv and GitHub for CVE-2024-1234 details, not cve lowercase."
+        let output = lexicon.apply(to: input)
+        #expect(output == "See archive and Git Hub for C V E-2024-1234 details, not cve lowercase.")
+    }
+
+    @Test(
+        "KokoroEngine downloads real model and synthesizes audio (opt-in)",
+        .enabled(if: ProcessInfo.processInfo.environment["PAPERVOICE_KOKORO_IT"] == "1")
+    )
+    func kokoroRealDownloadAndSynthesis() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PaperVoice-KokoroIT-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let engine = KokoroEngine(modelDirectory: tempDir)
+        #expect(await engine.state() == .notInstalled)
+
+        try await engine.prepare { _ in }
+        #expect(await engine.state() == .ready)
+
+        let audio = try await engine.synthesize(
+            "Hello world from arXiv and GitHub.",
+            voiceID: "af_heart",
+            speed: 1.0
+        )
+        #expect(audio.sampleRate == 24_000)
+        #expect(!audio.samples.isEmpty)
+    }
+}

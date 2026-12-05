@@ -1,1 +1,1 @@
-// Owned by NeuralTTS implementer.
+// NeuralTTS module — see KokoroEngine.swift, AppleSpeechEngine.swift, Lexicon.swift, and TextChunker.swift.

@@ -1,18 +1,54 @@
 import ArxivImport
+import CoreTransferable
 import Foundation
 import Observation
 import PDFImport
 import PaperModel
+import UniformTypeIdentifiers
+
+struct PaperPackageTransferable: Transferable {
+    let paper: Paper
+    let paperDirectory: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .papervoicePaper) { item in
+            let safeName = LibraryStore.sanitizedFileName(item.paper.title)
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(safeName)_\(item.paper.id.uuidString.prefix(8)).papervoice")
+            try? FileManager.default.removeItem(at: tempURL)
+            try ZipArchive.createZip(from: item.paperDirectory, to: tempURL)
+            return SentTransferredFile(tempURL)
+        }
+    }
+}
 
 @Observable
 @MainActor
 final class LibraryStore {
     private(set) var papers: [Paper] = []
     private(set) var progressByPaperID: [UUID: PlaybackProgress] = [:]
+    private(set) var collections: [PaperCollection] = []
+    private(set) var tombstones: [PaperTombstone] = []
+    private(set) var lastOpenedByPaperID: [UUID: Date] = [:]
+    private(set) var utteranceCountByPaperID: [UUID: Int] = [:]
+
+    private(set) var importQueue: [ImportQueueItem] = []
     private(set) var activeImport: ActiveImportStatus?
     var lastError: String?
 
+    var onLibraryMutated: (@MainActor () -> Void)?
+
     let papersRootURL: URL
+
+    private struct PendingImportJob {
+        let queueItemID: UUID
+        let stagedURL: URL
+        let originalFileName: String
+        let isPaperPackage: Bool
+    }
+
+    private var pendingJobs: [PendingImportJob] = []
+    private var queueTask: Task<Void, Never>?
 
     init(papersRootURL: URL? = nil) {
         if let papersRootURL {
@@ -24,6 +60,10 @@ final class LibraryStore {
         }
         try? FileManager.default.createDirectory(at: self.papersRootURL, withIntermediateDirectories: true)
         loadLibrary()
+    }
+
+    var libraryMetadataURL: URL {
+        papersRootURL.appendingPathComponent("library.json")
     }
 
     func paperDirectory(for paperID: UUID) -> URL {
@@ -38,8 +78,27 @@ final class LibraryStore {
         paperDirectory(for: paperID).appendingPathComponent("math_cache.json")
     }
 
+    var isImporting: Bool {
+        queueTask != nil || activeImport != nil
+    }
+
     func loadLibrary() {
         let fm = FileManager.default
+        let decoder = Self.makeDecoder()
+
+        if let metaData = try? Data(contentsOf: libraryMetadataURL),
+           let metadata = try? decoder.decode(LibraryMetadata.self, from: metaData) {
+            collections = metadata.collections
+            tombstones = metadata.deleted
+            lastOpenedByPaperID = Self.decodeUUIDDateMap(metadata.lastOpened)
+            utteranceCountByPaperID = Self.decodeUUIDIntMap(metadata.utteranceCounts)
+        } else {
+            collections = []
+            tombstones = []
+            lastOpenedByPaperID = [:]
+            utteranceCountByPaperID = [:]
+        }
+
         guard let entries = try? fm.contentsOfDirectory(
             at: papersRootURL,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -50,7 +109,6 @@ final class LibraryStore {
             return
         }
 
-        let decoder = Self.makeDecoder()
         var loadedPapers: [Paper] = []
         var loadedProgress: [UUID: PlaybackProgress] = [:]
 
@@ -77,9 +135,159 @@ final class LibraryStore {
         progressByPaperID = loadedProgress
     }
 
+    // MARK: - Multi-Import Queue (PDF & .papervoice)
+
+    func enqueueImports(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+
+        let stagingRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("papervoice-import-queue", isDirectory: true)
+        try? FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+
+        for sourceURL in urls {
+            let fileName = sourceURL.lastPathComponent
+            let ext = sourceURL.pathExtension.lowercased()
+            let isPackage = (ext == "papervoice")
+            let itemID = UUID()
+            let stagedURL = stagingRoot.appendingPathComponent("\(itemID.uuidString)-\(fileName)")
+
+            do {
+                try Self.stageSecurityScopedFile(from: sourceURL, to: stagedURL)
+                importQueue.append(ImportQueueItem(id: itemID, fileName: fileName, status: .queued))
+                pendingJobs.append(PendingImportJob(
+                    queueItemID: itemID,
+                    stagedURL: stagedURL,
+                    originalFileName: fileName,
+                    isPaperPackage: isPackage
+                ))
+            } catch {
+                importQueue.append(ImportQueueItem(
+                    id: itemID,
+                    fileName: fileName,
+                    status: .failed("Could not read file: \(error.localizedDescription)")
+                ))
+            }
+        }
+
+        startQueueWorkerIfNeeded()
+    }
+
+    func clearFinishedQueueItems() {
+        importQueue.removeAll { item in
+            switch item.status {
+            case .succeeded, .failed: true
+            case .queued, .inProgress: false
+            }
+        }
+    }
+
+    func dismissQueueItem(id: UUID) {
+        importQueue.removeAll { $0.id == id }
+    }
+
+    private func startQueueWorkerIfNeeded() {
+        guard queueTask == nil else { return }
+        queueTask = Task { [weak self] in
+            guard let self else { return }
+            await self.drainImportQueue()
+        }
+    }
+
+    private func drainImportQueue() async {
+        var anySucceeded = false
+
+        while !pendingJobs.isEmpty {
+            let job = pendingJobs.removeFirst()
+            defer {
+                try? FileManager.default.removeItem(at: job.stagedURL)
+            }
+
+            if job.isPaperPackage {
+                updateQueueItem(job.queueItemID, status: .inProgress(.saving))
+                activeImport = ActiveImportStatus(fileName: job.originalFileName, phase: .saving)
+                do {
+                    let paper = try await importPaperVoicePackage(fromStagedURL: job.stagedURL)
+                    updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
+                    anySucceeded = true
+                } catch {
+                    updateQueueItem(job.queueItemID, status: .failed(error.localizedDescription))
+                }
+            } else {
+                do {
+                    let paper = try await processStagedPDF(
+                        stagedURL: job.stagedURL,
+                        fileName: job.originalFileName,
+                        queueItemID: job.queueItemID
+                    )
+                    updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
+                    anySucceeded = true
+                } catch {
+                    updateQueueItem(job.queueItemID, status: .failed(error.localizedDescription))
+                }
+            }
+        }
+
+        activeImport = nil
+        queueTask = nil
+
+        if anySucceeded {
+            onLibraryMutated?()
+        }
+    }
+
+    private func updateQueueItem(_ id: UUID, status: ImportItemStatus) {
+        if let idx = importQueue.firstIndex(where: { $0.id == id }) {
+            importQueue[idx].status = status
+        }
+    }
+
+    private func processStagedPDF(stagedURL: URL, fileName: String, queueItemID: UUID) async throws -> Paper {
+        let paperID = UUID()
+        let paperDir = paperDirectory(for: paperID)
+        let imgDir = paperDir.appendingPathComponent("img", isDirectory: true)
+        let destinationPDF = paperDir.appendingPathComponent("original.pdf")
+
+        updateQueueItem(queueItemID, status: .inProgress(.copyingPDF))
+        activeImport = ActiveImportStatus(fileName: fileName, phase: .copyingPDF)
+
+        do {
+            try FileManager.default.createDirectory(at: imgDir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: destinationPDF.path) {
+                try FileManager.default.removeItem(at: destinationPDF)
+            }
+            try FileManager.default.copyItem(at: stagedURL, to: destinationPDF)
+
+            updateQueueItem(queueItemID, status: .inProgress(.tryingArxiv))
+            activeImport?.phase = .tryingArxiv
+
+            var importedPaper: Paper
+            do {
+                importedPaper = try await Self.importWithArxiv(pdfURL: destinationPDF, assetsDir: paperDir)
+            } catch {
+                updateQueueItem(queueItemID, status: .inProgress(.fallingBackToPDF))
+                activeImport?.phase = .fallingBackToPDF
+                importedPaper = try await Self.importWithPDF(pdfURL: destinationPDF, assetsDir: paperDir)
+            }
+
+            updateQueueItem(queueItemID, status: .inProgress(.saving))
+            activeImport?.phase = .saving
+
+            importedPaper.id = paperID
+            try Self.writePaper(importedPaper, to: paperDir)
+
+            tombstones.removeAll { $0.id == paperID }
+            papers.insert(importedPaper, at: 0)
+            saveMetadata()
+            return importedPaper
+        } catch {
+            try? FileManager.default.removeItem(at: paperDir)
+            throw error
+        }
+    }
+
     @discardableResult
     func importPDF(from sourceURL: URL) async -> Paper? {
-        guard activeImport == nil else {
+        guard !isImporting else {
             lastError = "An import is already in progress."
             return nil
         }
@@ -93,7 +301,7 @@ final class LibraryStore {
         let destinationPDF = paperDir.appendingPathComponent("original.pdf")
 
         do {
-            try Self.copySecurityScopedPDF(from: sourceURL, to: destinationPDF, imgDir: imgDir)
+            try Self.copySecurityScopedFile(from: sourceURL, to: destinationPDF, ensureParentDirectory: imgDir)
 
             activeImport?.phase = .tryingArxiv
             var importedPaper: Paper
@@ -108,8 +316,11 @@ final class LibraryStore {
             importedPaper.id = paperID
             try Self.writePaper(importedPaper, to: paperDir)
 
+            tombstones.removeAll { $0.id == paperID }
             papers.insert(importedPaper, at: 0)
+            saveMetadata()
             activeImport = nil
+            onLibraryMutated?()
             return importedPaper
         } catch {
             try? FileManager.default.removeItem(at: paperDir)
@@ -119,8 +330,43 @@ final class LibraryStore {
         }
     }
 
+    private func importPaperVoicePackage(fromStagedURL zipURL: URL) async throws -> Paper {
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("papervoice-unpack-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+
+        try await Task.detached(priority: .userInitiated) {
+            try ZipArchive.extractZip(at: zipURL, to: stagingDir)
+        }.value
+
+        let packageRoot = try Self.locatePaperRoot(inside: stagingDir)
+        let paperJSONURL = packageRoot.appendingPathComponent("paper.json")
+        let data = try Data(contentsOf: paperJSONURL)
+        let paper = try Self.makeDecoder().decode(Paper.self, from: data)
+
+        let destDir = paperDirectory(for: paper.id)
+        try Self.copyDirectoryContents(from: packageRoot, to: destDir)
+
+        tombstones.removeAll { $0.id == paper.id }
+
+        if let existingIdx = papers.firstIndex(where: { $0.id == paper.id }) {
+            papers[existingIdx] = paper
+        } else {
+            papers.insert(paper, at: 0)
+        }
+
+        let progressURL = destDir.appendingPathComponent("progress.json")
+        if let pData = try? Data(contentsOf: progressURL),
+           let progress = try? Self.makeDecoder().decode(PlaybackProgress.self, from: pData) {
+            progressByPaperID[paper.id] = progress
+        }
+
+        saveMetadata()
+        return paper
+    }
+
     func reimport(paper: Paper, using source: ImportSource) async {
-        guard activeImport == nil else {
+        guard !isImporting else {
             lastError = "An import is already in progress."
             return
         }
@@ -161,7 +407,10 @@ final class LibraryStore {
                 papers[idx] = updatedPaper
             }
             progressByPaperID.removeValue(forKey: paper.id)
+            utteranceCountByPaperID.removeValue(forKey: paper.id)
+            saveMetadata()
             activeImport = nil
+            onLibraryMutated?()
         } catch {
             try? FileManager.default.removeItem(at: stagingDir)
             activeImport = nil
@@ -174,10 +423,36 @@ final class LibraryStore {
         try? FileManager.default.removeItem(at: dir)
         papers.removeAll { $0.id == paper.id }
         progressByPaperID.removeValue(forKey: paper.id)
+        lastOpenedByPaperID.removeValue(forKey: paper.id)
+        utteranceCountByPaperID.removeValue(forKey: paper.id)
+
+        for idx in collections.indices {
+            collections[idx].paperIDs.removeAll { $0 == paper.id }
+        }
+        tombstones.removeAll { $0.id == paper.id }
+        tombstones.append(PaperTombstone(id: paper.id, at: .now))
+
+        saveMetadata()
+        onLibraryMutated?()
     }
+
+    // MARK: - Progress & Metadata
 
     func progress(for paperID: UUID) -> PlaybackProgress? {
         progressByPaperID[paperID]
+    }
+
+    func progressFraction(for paper: Paper) -> Double {
+        guard let progress = progressByPaperID[paper.id] else { return 0 }
+        let total: Int
+        if let known = utteranceCountByPaperID[paper.id], known > 0 {
+            total = known
+        } else {
+            // Reasonable fallback estimate before script has been built on this device.
+            total = max(1, paper.blocks.count * 2)
+        }
+        guard total > 1 else { return progress.utteranceID > 0 ? 1 : 0 }
+        return min(1.0, max(0.0, Double(progress.utteranceID) / Double(total - 1)))
     }
 
     func saveProgress(utteranceID: Int, for paperID: UUID) {
@@ -192,20 +467,258 @@ final class LibraryStore {
         }
     }
 
+    func saveUtteranceCount(_ count: Int, for paperID: UUID) {
+        guard utteranceCountByPaperID[paperID] != count else { return }
+        utteranceCountByPaperID[paperID] = count
+        saveMetadata()
+    }
+
+    func markOpened(paperID: UUID) {
+        lastOpenedByPaperID[paperID] = .now
+        saveMetadata()
+    }
+
+    func lastOpenedDate(for paper: Paper) -> Date {
+        lastOpenedByPaperID[paper.id] ?? progressByPaperID[paper.id]?.updatedAt ?? paper.importedAt
+    }
+
+    var continueListeningPaper: Paper? {
+        // Prefer the most recently played paper with progress, else most recently opened paper.
+        let withProgress = papers.compactMap { paper -> (Paper, Date)? in
+            guard let p = progressByPaperID[paper.id] else { return nil }
+            let opened = lastOpenedByPaperID[paper.id] ?? p.updatedAt
+            return (paper, max(p.updatedAt, opened))
+        }
+        if let best = withProgress.max(by: { $0.1 < $1.1 }) {
+            return best.0
+        }
+        return papers.max(by: { lastOpenedDate(for: $0) < lastOpenedDate(for: $1) })
+    }
+
+    // MARK: - Collections
+
+    @discardableResult
+    func createCollection(name: String) -> PaperCollection? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let collection = PaperCollection(name: trimmed)
+        collections.append(collection)
+        collections.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        saveMetadata()
+        onLibraryMutated?()
+        return collection
+    }
+
+    func renameCollection(_ collectionID: UUID, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
+        collections[idx].name = trimmed
+        collections.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        saveMetadata()
+        onLibraryMutated?()
+    }
+
+    func deleteCollection(_ collectionID: UUID) {
+        collections.removeAll { $0.id == collectionID }
+        saveMetadata()
+        onLibraryMutated?()
+    }
+
+    func togglePaper(_ paperID: UUID, inCollection collectionID: UUID) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
+        if let existing = collections[idx].paperIDs.firstIndex(of: paperID) {
+            collections[idx].paperIDs.remove(at: existing)
+        } else {
+            collections[idx].paperIDs.append(paperID)
+        }
+        saveMetadata()
+        onLibraryMutated?()
+    }
+
+    func collections(for paperID: UUID) -> [PaperCollection] {
+        collections.filter { $0.paperIDs.contains(paperID) }
+    }
+
+    func applySyncedMetadata(_ metadata: LibraryMetadata) {
+        collections = metadata.collections
+        tombstones = metadata.deleted
+        if let remoteOpened = metadata.lastOpened {
+            let decoded = Self.decodeUUIDDateMap(remoteOpened)
+            for (id, date) in decoded {
+                if let existing = lastOpenedByPaperID[id] {
+                    lastOpenedByPaperID[id] = max(existing, date)
+                } else {
+                    lastOpenedByPaperID[id] = date
+                }
+            }
+        }
+        saveMetadata()
+        loadLibrary()
+    }
+
+    func currentMetadataSnapshot() -> LibraryMetadata {
+        LibraryMetadata(
+            collections: collections,
+            deleted: tombstones,
+            lastOpened: Self.encodeUUIDDateMap(lastOpenedByPaperID),
+            utteranceCounts: Self.encodeUUIDIntMap(utteranceCountByPaperID)
+        )
+    }
+
+    func saveMetadata() {
+        let metadata = currentMetadataSnapshot()
+        do {
+            let data = try Self.makeEncoder().encode(metadata)
+            try data.write(to: libraryMetadataURL, options: .atomic)
+        } catch {
+            // Non-fatal
+        }
+    }
+
+    // MARK: - Search & Sort Helpers
+
+    func filteredPapers(
+        query: String,
+        collectionID: UUID?,
+        sortOrder: LibrarySortOrder
+    ) -> [Paper] {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let collectionPaperIDs: Set<UUID>? = collectionID.flatMap { cid in
+            collections.first(where: { $0.id == cid }).map { Set($0.paperIDs) }
+        }
+
+        let matching = papers.filter { paper in
+            if let collectionPaperIDs, !collectionPaperIDs.contains(paper.id) {
+                return false
+            }
+            if trimmedQuery.isEmpty {
+                return true
+            }
+            return Self.paper(paper, matches: trimmedQuery)
+        }
+
+        return matching.sorted { lhs, rhs in
+            switch sortOrder {
+            case .recentlyOpened:
+                let ld = lastOpenedDate(for: lhs)
+                let rd = lastOpenedDate(for: rhs)
+                if ld != rd { return ld > rd }
+                return lhs.importedAt > rhs.importedAt
+            case .recentlyAdded:
+                if lhs.importedAt != rhs.importedAt { return lhs.importedAt > rhs.importedAt }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            case .title:
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+        }
+    }
+
+    static func paper(_ paper: Paper, matches query: String) -> Bool {
+        if paper.title.localizedCaseInsensitiveContains(query) { return true }
+        if paper.authors.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        if let arxivID = paper.arxivID, arxivID.localizedCaseInsensitiveContains(query) { return true }
+
+        for block in paper.blocks {
+            switch block.kind {
+            case .heading(_, _, let text):
+                if text.localizedCaseInsensitiveContains(query) { return true }
+            case .paragraph(let inlines):
+                if inlines.displayText.localizedCaseInsensitiveContains(query) { return true }
+            case .list(_, let items):
+                if items.contains(where: { $0.displayText.localizedCaseInsensitiveContains(query) }) { return true }
+            case .table(let table):
+                if table.caption.displayText.localizedCaseInsensitiveContains(query) { return true }
+            case .figure(let figure):
+                if figure.caption.displayText.localizedCaseInsensitiveContains(query) { return true }
+            case .code(let caption, let text):
+                if caption?.displayText.localizedCaseInsensitiveContains(query) == true { return true }
+                if text.localizedCaseInsensitiveContains(query) { return true }
+            case .equation(let eq):
+                if eq.rawText?.localizedCaseInsensitiveContains(query) == true { return true }
+            case .reference(_, let content):
+                if content.displayText.localizedCaseInsensitiveContains(query) { return true }
+            }
+        }
+        return false
+    }
+
+    nonisolated static func sanitizedFileName(_ raw: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>\n\r\t")
+        let cleaned = raw.components(separatedBy: invalid).joined(separator: " ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let clipped = String(cleaned.prefix(60)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clipped.isEmpty ? "Paper" : clipped
+    }
+
     // MARK: - Nonisolated File & Import Helpers
 
-    private nonisolated static func copySecurityScopedPDF(from sourceURL: URL, to destinationURL: URL, imgDir: URL) throws {
+    private nonisolated static func stageSecurityScopedFile(from sourceURL: URL, to destinationURL: URL) throws {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer {
             if accessed { sourceURL.stopAccessingSecurityScopedResource() }
         }
 
         let fm = FileManager.default
-        try fm.createDirectory(at: imgDir, withIntermediateDirectories: true)
         if fm.fileExists(atPath: destinationURL.path) {
             try fm.removeItem(at: destinationURL)
         }
         try fm.copyItem(at: sourceURL, to: destinationURL)
+    }
+
+    private nonisolated static func copySecurityScopedFile(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        ensureParentDirectory: URL
+    ) throws {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: ensureParentDirectory, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destinationURL.path) {
+            try fm.removeItem(at: destinationURL)
+        }
+        try fm.copyItem(at: sourceURL, to: destinationPDFURL(destinationURL))
+    }
+
+    private nonisolated static func destinationPDFURL(_ url: URL) -> URL { url }
+
+    private nonisolated static func locatePaperRoot(inside directory: URL) throws -> URL {
+        let fm = FileManager.default
+        let directPaper = directory.appendingPathComponent("paper.json")
+        if fm.fileExists(atPath: directPaper.path) {
+            return directory
+        }
+        let entries = try fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
+        for entry in entries {
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir, fm.fileExists(atPath: entry.appendingPathComponent("paper.json").path) {
+                return entry
+            }
+        }
+        throw ZipArchiveError.invalidArchive
+    }
+
+    private nonisolated static func copyDirectoryContents(from sourceDir: URL, to destDir: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destDir.path) {
+            try fm.removeItem(at: destDir)
+        }
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let items = try fm.contentsOfDirectory(at: sourceDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        for item in items {
+            let dest = destDir.appendingPathComponent(item.lastPathComponent)
+            try fm.copyItem(at: item, to: dest)
+        }
     }
 
     private nonisolated static func importWithArxiv(pdfURL: URL, assetsDir: URL) async throws -> Paper {
@@ -243,14 +756,52 @@ final class LibraryStore {
         try writePaper(paper, to: paperDir)
     }
 
-    private nonisolated static func makeEncoder() -> JSONEncoder {
+    private static func decodeUUIDDateMap(_ raw: [String: Date]?) -> [UUID: Date] {
+        guard let raw else { return [:] }
+        var result: [UUID: Date] = [:]
+        for (key, value) in raw {
+            if let uuid = UUID(uuidString: key) {
+                result[uuid] = value
+            }
+        }
+        return result
+    }
+
+    private static func encodeUUIDDateMap(_ map: [UUID: Date]) -> [String: Date] {
+        var result: [String: Date] = [:]
+        for (id, date) in map {
+            result[id.uuidString] = date
+        }
+        return result
+    }
+
+    private static func decodeUUIDIntMap(_ raw: [String: Int]?) -> [UUID: Int] {
+        guard let raw else { return [:] }
+        var result: [UUID: Int] = [:]
+        for (key, value) in raw {
+            if let uuid = UUID(uuidString: key) {
+                result[uuid] = value
+            }
+        }
+        return result
+    }
+
+    private static func encodeUUIDIntMap(_ map: [UUID: Int]) -> [String: Int] {
+        var result: [String: Int] = [:]
+        for (id, value) in map {
+            result[id.uuidString] = value
+        }
+        return result
+    }
+
+    nonisolated static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return encoder
     }
 
-    private nonisolated static func makeDecoder() -> JSONDecoder {
+    nonisolated static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder

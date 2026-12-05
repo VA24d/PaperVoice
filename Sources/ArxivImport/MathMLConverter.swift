@@ -36,7 +36,9 @@ enum MathMLConverter {
             .replacingOccurrences(of: "\u{2061}", with: "")
             .replacingOccurrences(of: "\u{2062}", with: "")
             .replacingOccurrences(of: "\u{2063}", with: "")
+            .replacingOccurrences(of: "\u{2064}", with: "")
             .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\u{2011}", with: "-")
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -179,6 +181,7 @@ enum MathMLConverter {
             .replacingOccurrences(of: "\u{2061}", with: "")
             .replacingOccurrences(of: "\u{2062}", with: "")
             .replacingOccurrences(of: "\u{2063}", with: "")
+            .replacingOccurrences(of: "\u{2064}", with: "")
             .replacingOccurrences(of: "\u{00A0}", with: " ")
             .replacingOccurrences(of: "\u{2011}", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -2,6 +2,82 @@ import Foundation
 import PaperModel
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+extension UTType {
+    static let papervoicePaper = UTType(exportedAs: "local.papervoice.paper")
+}
+
+struct PaperCollection: Codable, Identifiable, Hashable, Sendable {
+    var id: UUID
+    var name: String
+    var paperIDs: [UUID]
+
+    init(id: UUID = UUID(), name: String, paperIDs: [UUID] = []) {
+        self.id = id
+        self.name = name
+        self.paperIDs = paperIDs
+    }
+}
+
+struct PaperTombstone: Codable, Hashable, Sendable {
+    var id: UUID
+    var at: Date
+}
+
+struct LibraryMetadata: Codable, Equatable, Sendable {
+    var collections: [PaperCollection]
+    var deleted: [PaperTombstone]
+    var lastOpened: [String: Date]?
+    var utteranceCounts: [String: Int]?
+
+    init(
+        collections: [PaperCollection] = [],
+        deleted: [PaperTombstone] = [],
+        lastOpened: [String: Date]? = nil,
+        utteranceCounts: [String: Int]? = nil
+    ) {
+        self.collections = collections
+        self.deleted = deleted
+        self.lastOpened = lastOpened
+        self.utteranceCounts = utteranceCounts
+    }
+}
+
+enum LibrarySortOrder: String, CaseIterable, Identifiable {
+    case recentlyOpened
+    case recentlyAdded
+    case title
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .recentlyOpened: "Recently Opened"
+        case .recentlyAdded: "Recently Added"
+        case .title: "Title"
+        }
+    }
+}
+
+enum ImportItemStatus: Equatable, Sendable {
+    case queued
+    case inProgress(ImportPhase)
+    case succeeded(paperID: UUID, title: String)
+    case failed(String)
+}
+
+struct ImportQueueItem: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let fileName: String
+    var status: ImportItemStatus
+
+    init(id: UUID = UUID(), fileName: String, status: ImportItemStatus = .queued) {
+        self.id = id
+        self.fileName = fileName
+        self.status = status
+    }
+}
 
 enum ReaderTheme: String, CaseIterable, Codable, Identifiable {
     case light

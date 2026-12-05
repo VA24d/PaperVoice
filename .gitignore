@@ -6,3 +6,5 @@ build/
 .DS_Store
 .testmondata
 graft/
+App/PaperVoice.xcodeproj/
+App/.build/

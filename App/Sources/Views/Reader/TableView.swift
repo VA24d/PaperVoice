@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 struct TableView: View {
-    let table: Table
+    let table: PaperModel.Table
     let paperDirectory: URL
     let activeUtterance: Utterance?
     let isBlockActive: Bool

@@ -40,7 +40,7 @@ final class PlaybackController {
     }
 
     var currentSectionTitle: String? {
-        guard let blockID = currentBlockID, let paper else { return nil }
+        guard let blockID = currentBlockID, paper != nil else { return nil }
         return sectionTitleByBlockID[blockID]
     }
 
@@ -72,6 +72,7 @@ final class PlaybackController {
 
     private var wasPlayingBeforeInterruption = false
     private var remoteCommandsConfigured = false
+    @ObservationIgnored
     private nonisolated(unsafe) var observerTokens: [NSObjectProtocol] = []
 
     init() {
@@ -129,6 +130,7 @@ final class PlaybackController {
         let built = await Self.buildSpeechScript(paper: paper, settings: settings, cacheURL: cacheURL)
 
         self.utterances = built
+        libraryStore.saveUtteranceCount(built.count, for: paper.id)
         self.headingUtteranceIndices = built.enumerated().compactMap { idx, utt in
             utt.kind == .heading ? idx : nil
         }
@@ -528,7 +530,8 @@ final class PlaybackController {
             }
             audioEngine.disconnectNodeInput(timePitch)
             audioEngine.connect(playerNode, to: timePitch, format: format)
-            audioEngine.connect(timePitch, to: audioEngine.mainMixerNode, format: nil)
+            // Same format on both sides of the time-pitch unit: it cannot resample; the mixer does.
+            audioEngine.connect(timePitch, to: audioEngine.mainMixerNode, format: format)
             configuredSampleRate = sampleRate
             timePitch.rate = Float(speed)
             timePitch.pitch = 0

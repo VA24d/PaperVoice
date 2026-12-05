@@ -14,14 +14,14 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/scinfu/SwiftSoup.git", from: "2.7.0"),
-        // NeuralTTS owner adds its Kokoro dependency here (one line).
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.4"),
     ],
     targets: [
         .target(name: "PaperModel"),
         .target(name: "ArxivImport", dependencies: ["PaperModel", "SwiftSoup"]),
         .target(name: "PDFImport", dependencies: ["PaperModel"]),
         .target(name: "SpeechScript", dependencies: ["PaperModel"]),
-        .target(name: "NeuralTTS", dependencies: ["PaperModel"]),
+        .target(name: "NeuralTTS", dependencies: ["PaperModel", "FluidAudio"]),
 
         .testTarget(name: "ArxivImportTests", dependencies: ["ArxivImport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "PDFImportTests", dependencies: ["PDFImport"]),

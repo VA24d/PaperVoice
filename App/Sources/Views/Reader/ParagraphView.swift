@@ -40,7 +40,7 @@ struct ParagraphView: View {
 
         func flushBuffer() {
             if !buffer.characters.isEmpty {
-                combined = combined + Text(buffer)
+                combined = Text("\(combined)\(Text(buffer))")
                 buffer = AttributedString()
             }
         }
@@ -59,8 +59,9 @@ struct ParagraphView: View {
                    highlightColor: hlRange != nil ? theme.uiHighlightColor : nil
                ) {
                 flushBuffer()
-                combined = combined + Text(Image(uiImage: rendered.image))
+                let mathSegment = Text(Image(uiImage: rendered.image))
                     .baselineOffset(-rendered.descent)
+                combined = Text("\(combined)\(mathSegment)")
                 continue
             }
 

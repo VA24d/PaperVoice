@@ -68,3 +68,18 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes:
               - com.adobe.pdf
+          - CFBundleTypeName: PaperVoice Paper
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - local.papervoice.paper
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: local.papervoice.paper
+            UTTypeDescription: PaperVoice Paper Package
+            UTTypeConformsTo:
+              - public.zip-archive
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - papervoice
+              public.mime-type: application/vnd.papervoice.paper
