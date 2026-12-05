@@ -305,6 +305,10 @@ private struct ScriptAccumulator {
                 .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             bodySpoken = TextNormalizer.normalize(LatexSpeech.verbalize(cleaned))
+        } else {
+            // PDF-only formula (no LaTeX) whose extracted text is not reliable: point to the screen
+            // instead of reading jumbled symbols.
+            bodySpoken = "shown on screen"
         }
 
         let full = bodySpoken.isEmpty ? prefix : "\(prefix): \(bodySpoken)"
@@ -351,7 +355,15 @@ private struct ScriptAccumulator {
                 asciiAlnum += 1
             }
         }
-        return asciiAlnum > 0 && garbage == 0
+        guard asciiAlnum > 0, garbage == 0 else { return false }
+        // Extracted text of stacked layouts (fractions, sums with limits) comes out in visual order
+        // and is unreadable. Only read short single-line formulas with a relation and few prose words.
+        guard !trimmed.contains("\n"), trimmed.count <= 60 else { return false }
+        guard trimmed.range(of: #"[=<>≤≥≈∈→]"#, options: .regularExpression) != nil else { return false }
+        let mathWords: Set<String> = ["log", "exp", "max", "min", "argmax", "argmin", "softmax", "odds", "sigmoid", "where"]
+        let proseWords = trimmed.split(whereSeparator: { !$0.isLetter })
+            .filter { $0.count >= 4 && !mathWords.contains($0.lowercased()) }
+        return proseWords.count <= 1
     }
 
     private func sanitizeMathSpeech(_ s: String) -> String {

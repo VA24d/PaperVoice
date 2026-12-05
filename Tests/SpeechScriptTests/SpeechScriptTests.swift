@@ -371,7 +371,7 @@ struct SpeechScriptBuilderTests {
         let eq2 = defaultScript.first { $0.blockID == "eq2" }!
         #expect(eq2.spokenText == "Equation 2: y equals a plus b")
         let eq3 = defaultScript.first { $0.blockID == "eq3" }!
-        #expect(eq3.spokenText == "Equation 3")
+        #expect(eq3.spokenText.hasPrefix("Equation 3: shown on screen"), "got: \(eq3.spokenText)")
 
         // Figure caption + Code listing
         #expect(defaultScript.first { $0.blockID == "fig1" }?.spokenText == "Figure 1: Overview of R2Vul.")

@@ -36,7 +36,7 @@ PaperVoice is built for personal use on iPhone and iPad (iOS/iPadOS 26+) and can
      DEVELOPMENT_TEAM=YOURTEAMID make device
      ```
    - Optional overrides:
-     - `BUNDLE_ID=com.yourname.papervoice` to pick your own bundle ID. The default is `local.papervoice.<TEAMID>`, which no other team can have claimed.
+     - `BUNDLE_ID=com.yourname.papervoice` to pick your own bundle ID. The default is `local.papervoice.<TEAMID>`, so it won't clash with an ID another team registered.
      - `DEVICE_ID=<udid-or-name>` if multiple devices are connected.
 
 5. **Trust the developer certificate on your device**
@@ -47,8 +47,8 @@ PaperVoice is built for personal use on iPhone and iPad (iOS/iPadOS 26+) and can
 
 Apps signed with a free Personal Team expire after **7 days**.
 
-- **Option A — Re-run via USB:** Plug in your iPhone/iPad and run `DEVELOPMENT_TEAM=YOURTEAMID make device` again. Your imported papers and reading progress in Documents are preserved.
-- **Option B — SideStore (on-device Wi-Fi renewal):**
+- **Option A, re-run over USB:** Plug in your iPhone/iPad and run `DEVELOPMENT_TEAM=YOURTEAMID make device` again. Your imported papers and reading progress in Documents are preserved.
+- **Option B, SideStore (on-device Wi-Fi renewal):**
   1. Build a `.ipa` package:
      ```bash
      make ipa
