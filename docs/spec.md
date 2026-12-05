@@ -57,6 +57,29 @@ change, write it in your final report instead.
 - App (`App/Sources/`): `LibraryStore`, `PlaybackController`, `FoundationModelsMathVerbalizer: MathVerbalizer`,
   SwiftUI views. Import order: ArxivImporter, fall back to PDFImporter on any error.
 
+## Library (multiple documents)
+- Any number of papers stored on device; each in its own folder (below).
+- Import several PDFs at once (multi-select in Files picker, or repeated share-sheet "Open in"); imports run as
+  a queue with per-item status; one failure does not stop the rest.
+- Library list/grid: title, authors, arXiv id, reading progress bar, last opened. Search (title/author/text),
+  sort (recently opened / added / title), swipe to delete, re-import.
+- Collections (simple tags, e.g. "Testing", "Security"); a paper can be in several. Stored in
+  `Documents/Papers/library.json` (`{collections: [{id, name, paperIDs}]}`).
+- Continue-listening row: last paper + resume position.
+
+## Sync between iPhone and iPad (via Files, no iCloud entitlement)
+- Settings → "Sync folder": user picks a folder once with the Files folder picker (any location, e.g. a folder
+  in their iCloud Drive, or On My iPhone). App keeps a security-scoped bookmark to it.
+- Each paper is mirrored there as a folder `<sanitized title> — <uuid8>.papervoice/` containing `paper.json`,
+  `original.pdf`, `img/`, `progress.json`. Collections mirrored as `library.json`.
+- Sync runs on app launch, on return to foreground, after import/delete, and on pull-to-refresh in the library:
+  - paper in folder, not local → copy in (no re-conversion needed);
+  - local, not in folder → copy out;
+  - both → keep newer `paper.json` (by modification date); `progress.json` newer `updatedAt` wins;
+  - deletes: tombstone list in `library.json` (`deleted: [{id, at}]`) so a delete on one device removes it on the other.
+- Use NSFileCoordinator for reads/writes; call `startDownloadingUbiquitousItem` if items are iCloud placeholders.
+- Manual alternative: share one paper as a `.papervoice` zip via share sheet / AirDrop; app opens that type too.
+
 ## Storage
 `Documents/Papers/<uuid>/paper.json` (JSONEncoder, ISO-8601 dates), `original.pdf`, `img/*.png`,
 `progress.json` (`{utteranceID, updatedAt}`).

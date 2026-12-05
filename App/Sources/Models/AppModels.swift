@@ -1,0 +1,147 @@
+import Foundation
+import PaperModel
+import SwiftUI
+import UIKit
+
+enum ReaderTheme: String, CaseIterable, Codable, Identifiable {
+    case light
+    case sepia
+    case dark
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .light: "Light"
+        case .sepia: "Sepia"
+        case .dark: "Dark"
+        }
+    }
+
+    var backgroundColor: Color {
+        switch self {
+        case .light: Color(.systemBackground)
+        case .sepia: Color(red: 0.969, green: 0.941, blue: 0.878)
+        case .dark: Color(red: 0.102, green: 0.106, blue: 0.118)
+        }
+    }
+
+    var secondaryBackgroundColor: Color {
+        switch self {
+        case .light: Color(.secondarySystemBackground)
+        case .sepia: Color(red: 0.925, green: 0.886, blue: 0.804)
+        case .dark: Color(red: 0.157, green: 0.165, blue: 0.184)
+        }
+    }
+
+    var textColor: Color {
+        switch self {
+        case .light: Color(.label)
+        case .sepia: Color(red: 0.235, green: 0.192, blue: 0.145)
+        case .dark: Color(red: 0.918, green: 0.925, blue: 0.941)
+        }
+    }
+
+    var uiTextColor: UIColor {
+        switch self {
+        case .light: .label
+        case .sepia: UIColor(red: 0.235, green: 0.192, blue: 0.145, alpha: 1)
+        case .dark: UIColor(red: 0.918, green: 0.925, blue: 0.941, alpha: 1)
+        }
+    }
+
+    var mutedTextColor: Color {
+        switch self {
+        case .light: Color(.secondaryLabel)
+        case .sepia: Color(red: 0.486, green: 0.424, blue: 0.349)
+        case .dark: Color(red: 0.620, green: 0.643, blue: 0.686)
+        }
+    }
+
+    var highlightBackgroundColor: Color {
+        switch self {
+        case .light: Color.yellow.opacity(0.32)
+        case .sepia: Color.orange.opacity(0.24)
+        case .dark: Color.accentColor.opacity(0.30)
+        }
+    }
+
+    var uiHighlightColor: UIColor {
+        switch self {
+        case .light: UIColor.systemYellow.withAlphaComponent(0.35)
+        case .sepia: UIColor.systemOrange.withAlphaComponent(0.26)
+        case .dark: UIColor.systemBlue.withAlphaComponent(0.34)
+        }
+    }
+
+    var blockHighlightBackgroundColor: Color {
+        switch self {
+        case .light: Color.accentColor.opacity(0.08)
+        case .sepia: Color.orange.opacity(0.10)
+        case .dark: Color.accentColor.opacity(0.14)
+        }
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .light: .light
+        case .sepia: .light
+        case .dark: .dark
+        }
+    }
+}
+
+struct ReaderPreferences: Codable, Equatable {
+    var theme: ReaderTheme = .light
+    var fontSize: Double = 18.0
+    var lineSpacing: Double = 6.0
+}
+
+struct PlaybackProgress: Codable, Equatable, Sendable {
+    var utteranceID: Int
+    var updatedAt: Date
+}
+
+enum VoiceEngineChoice: String, CaseIterable, Codable, Identifiable {
+    case kokoro
+    case apple
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .kokoro: "Kokoro Neural"
+        case .apple: "Apple System"
+        }
+    }
+}
+
+enum ImportPhase: Equatable, Sendable {
+    case copyingPDF
+    case tryingArxiv
+    case fallingBackToPDF
+    case saving
+
+    var description: String {
+        switch self {
+        case .copyingPDF: "Copying PDF..."
+        case .tryingArxiv: "Checking arXiv HTML..."
+        case .fallingBackToPDF: "Extracting layout from PDF..."
+        case .saving: "Saving paper..."
+        }
+    }
+}
+
+struct ActiveImportStatus: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let fileName: String
+    var phase: ImportPhase
+}
+
+struct OutlineEntry: Identifiable, Hashable {
+    let id: String
+    let level: Int
+    let number: String?
+    let text: String
+    let pageIndex: Int?
+}

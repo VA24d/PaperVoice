@@ -1,0 +1,727 @@
+import AVFoundation
+import Foundation
+import MediaPlayer
+import Observation
+import PaperModel
+import SpeechScript
+
+@Observable
+@MainActor
+final class PlaybackController {
+    private(set) var paper: Paper?
+    private(set) var utterances: [Utterance] = []
+    private(set) var currentUtteranceIndex: Int = 0
+    private(set) var isPlaying: Bool = false
+    private(set) var isBuildingScript: Bool = false
+    private(set) var isSynthesizing: Bool = false
+    private(set) var isUsingFallbackEngine: Bool = false
+    var playbackError: String?
+
+    var speed: Double = 1.0 {
+        didSet {
+            let clamped = min(max(speed, 0.75), 2.5)
+            if clamped != speed {
+                speed = clamped
+                return
+            }
+            timePitch.rate = Float(clamped)
+            engineManager?.playbackSpeed = clamped
+            updateNowPlayingInfo()
+        }
+    }
+
+    var currentUtterance: Utterance? {
+        guard utterances.indices.contains(currentUtteranceIndex) else { return nil }
+        return utterances[currentUtteranceIndex]
+    }
+
+    var currentBlockID: String? {
+        currentUtterance?.blockID
+    }
+
+    var currentSectionTitle: String? {
+        guard let blockID = currentBlockID, let paper else { return nil }
+        return sectionTitleByBlockID[blockID]
+    }
+
+    var progressFraction: Double {
+        guard utterances.count > 1 else { return utterances.isEmpty ? 0 : 1 }
+        return Double(currentUtteranceIndex) / Double(utterances.count - 1)
+    }
+
+    private weak var libraryStore: LibraryStore?
+    private weak var engineManager: SpeechEngineManager?
+
+    private let audioEngine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let timePitch = AVAudioUnitTimePitch()
+    private var isAudioGraphAttached = false
+    private var configuredSampleRate: Double?
+
+    private var sectionTitleByBlockID: [String: String] = [:]
+    private var headingUtteranceIndices: [Int] = []
+
+    private var activeEngine: (any SpeechEngine)?
+    private var activeVoiceID: String = ""
+    private var synthesisTasks: [Int: Task<SynthesizedAudio, Error>] = [:]
+    private var pumpTask: Task<Void, Never>?
+    private var playbackGeneration = UUID()
+    private var scheduledInFlightCount = 0
+    private var hasQueuedSession = false
+    private var slotAvailableContinuation: CheckedContinuation<Void, Never>?
+
+    private var wasPlayingBeforeInterruption = false
+    private var remoteCommandsConfigured = false
+    private nonisolated(unsafe) var observerTokens: [NSObjectProtocol] = []
+
+    init() {
+        setupAudioSessionObservers()
+        setupRemoteCommands()
+    }
+
+    deinit {
+        for token in observerTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    // MARK: - Paper Loading & Script Building
+
+    func load(paper: Paper, libraryStore: LibraryStore, engineManager: SpeechEngineManager) async {
+        let isSamePaper = self.paper?.id == paper.id && !utterances.isEmpty
+        self.libraryStore = libraryStore
+        self.engineManager = engineManager
+        self.speed = engineManager.playbackSpeed
+
+        if isSamePaper {
+            return
+        }
+
+        stopPlaybackAndResetQueue()
+        self.paper = paper
+        self.sectionTitleByBlockID = Self.computeSectionTitles(for: paper)
+
+        await buildScript(for: paper, resumeSavedProgress: true)
+    }
+
+    func rebuildScriptForSettingsChange() async {
+        guard let paper else { return }
+        let previousBlockID = currentBlockID
+        let shouldResume = isPlaying
+        stopPlaybackAndResetQueue()
+        await buildScript(for: paper, resumeSavedProgress: false, preferredBlockID: previousBlockID)
+        if shouldResume {
+            play()
+        }
+    }
+
+    private func buildScript(
+        for paper: Paper,
+        resumeSavedProgress: Bool,
+        preferredBlockID: String? = nil
+    ) async {
+        guard let libraryStore, let engineManager else { return }
+        isBuildingScript = true
+        playbackError = nil
+
+        let settings = engineManager.speechSettings
+        let cacheURL = libraryStore.mathCacheURL(for: paper.id)
+        let built = await Self.buildSpeechScript(paper: paper, settings: settings, cacheURL: cacheURL)
+
+        self.utterances = built
+        self.headingUtteranceIndices = built.enumerated().compactMap { idx, utt in
+            utt.kind == .heading ? idx : nil
+        }
+
+        var targetIndex = 0
+        if let preferredBlockID,
+           let match = built.firstIndex(where: { $0.blockID == preferredBlockID }) {
+            targetIndex = match
+        } else if resumeSavedProgress,
+                  let saved = libraryStore.progress(for: paper.id),
+                  let match = built.firstIndex(where: { $0.id == saved.utteranceID }) {
+            targetIndex = match
+        }
+
+        self.currentUtteranceIndex = built.isEmpty ? 0 : min(max(targetIndex, 0), built.count - 1)
+        self.isBuildingScript = false
+        updateNowPlayingInfo()
+    }
+
+    // MARK: - Playback Controls
+
+    func togglePlayPause() {
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    func play() {
+        guard !utterances.isEmpty else { return }
+        if hasQueuedSession, !isPlaying {
+            do {
+                try configureAndActivateAudioSession()
+                if !audioEngine.isRunning {
+                    try audioEngine.start()
+                }
+                playerNode.play()
+                isPlaying = true
+                updateNowPlayingInfo()
+                return
+            } catch {
+                // Fall through to full restart if engine cannot resume directly.
+            }
+        }
+        startPlayback(from: currentUtteranceIndex)
+    }
+
+    func pause() {
+        playerNode.pause()
+        isPlaying = false
+        updateNowPlayingInfo()
+    }
+
+    func stop() {
+        stopPlaybackAndResetQueue()
+        deactivateAudioSession()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    func playFromBlock(_ blockID: String) {
+        guard !utterances.isEmpty else { return }
+        if let idx = utterances.firstIndex(where: { $0.blockID == blockID }) {
+            jumpToUtterance(at: idx, autoPlay: true)
+            return
+        }
+        // If clicked block itself wasn't spoken (e.g. figure with captions off), find nearest next spoken block.
+        if let paper,
+           let clickedBlockIdx = paper.blocks.firstIndex(where: { $0.id == blockID }) {
+            let candidateIDs = Set(paper.blocks[clickedBlockIdx...].map(\.id))
+            if let nextIdx = utterances.firstIndex(where: { candidateIDs.contains($0.blockID) }) {
+                jumpToUtterance(at: nextIdx, autoPlay: true)
+            }
+        }
+    }
+
+    func nextSentence() {
+        guard !utterances.isEmpty else { return }
+        let next = min(currentUtteranceIndex + 1, utterances.count - 1)
+        jumpToUtterance(at: next, autoPlay: isPlaying || hasQueuedSession)
+    }
+
+    func previousSentence() {
+        guard !utterances.isEmpty else { return }
+        let prev = max(currentUtteranceIndex - 1, 0)
+        jumpToUtterance(at: prev, autoPlay: isPlaying || hasQueuedSession)
+    }
+
+    func nextSection() {
+        guard !utterances.isEmpty else { return }
+        if let nextHeading = headingUtteranceIndices.first(where: { $0 > currentUtteranceIndex }) {
+            jumpToUtterance(at: nextHeading, autoPlay: isPlaying || hasQueuedSession)
+        }
+    }
+
+    func previousSection() {
+        guard !utterances.isEmpty else { return }
+        if let prevHeading = headingUtteranceIndices.last(where: { $0 < currentUtteranceIndex }) {
+            jumpToUtterance(at: prevHeading, autoPlay: isPlaying || hasQueuedSession)
+        } else {
+            jumpToUtterance(at: 0, autoPlay: isPlaying || hasQueuedSession)
+        }
+    }
+
+    func jumpToUtterance(at index: Int, autoPlay: Bool) {
+        guard utterances.indices.contains(index) else { return }
+        currentUtteranceIndex = index
+        saveCurrentProgress()
+        updateNowPlayingInfo()
+
+        if autoPlay {
+            startPlayback(from: index)
+        } else {
+            stopPlaybackAndResetQueue(preserveTasksInRange: index ..< min(utterances.count, index + 4))
+        }
+    }
+
+    // MARK: - Internal Synthesis & Scheduling Pipeline
+
+    private func startPlayback(from startIndex: Int) {
+        guard utterances.indices.contains(startIndex), let engineManager else { return }
+        playbackError = nil
+
+        let previousEngineID = activeEngine?.id
+        let previousVoiceID = activeVoiceID
+
+        stopPlaybackAndResetQueue(
+            preserveTasksInRange: startIndex ..< min(utterances.count, startIndex + 4)
+        )
+
+        let generation = UUID()
+        playbackGeneration = generation
+        currentUtteranceIndex = startIndex
+        isPlaying = true
+        isSynthesizing = true
+        saveCurrentProgress()
+        updateNowPlayingInfo()
+
+        pumpTask = Task { [weak self] in
+            guard let self else { return }
+            let resolved = await engineManager.resolvePlaybackEngine()
+            guard !Task.isCancelled, self.playbackGeneration == generation else { return }
+
+            let engineChanged = (previousEngineID != resolved.engine.id || previousVoiceID != resolved.voiceID)
+            if engineChanged {
+                self.cancelAllSynthesisTasks()
+            }
+
+            self.activeEngine = resolved.engine
+            self.activeVoiceID = resolved.voiceID
+            self.isUsingFallbackEngine = resolved.isFallback
+
+            do {
+                try self.configureAndActivateAudioSession()
+            } catch {
+                self.playbackError = "Audio session error: \(error.localizedDescription)"
+                self.isPlaying = false
+                self.isSynthesizing = false
+                return
+            }
+
+            await self.runSchedulingLoop(
+                startIndex: startIndex,
+                engine: resolved.engine,
+                voiceID: resolved.voiceID,
+                generation: generation
+            )
+        }
+    }
+
+    private func runSchedulingLoop(
+        startIndex: Int,
+        engine: any SpeechEngine,
+        voiceID: String,
+        generation: UUID
+    ) async {
+        var nextToSchedule = startIndex
+
+        while nextToSchedule < utterances.count {
+            guard !Task.isCancelled, playbackGeneration == generation else { return }
+
+            // Keep up to 2 buffers scheduled on AVAudioPlayerNode for gapless transitions.
+            while scheduledInFlightCount >= 2 {
+                guard !Task.isCancelled, playbackGeneration == generation else { return }
+                await waitForBufferSlot()
+            }
+
+            guard !Task.isCancelled, playbackGeneration == generation else { return }
+
+            // Prefetch current + next 3 utterances ahead.
+            ensurePrefetch(from: max(currentUtteranceIndex, nextToSchedule), engine: engine, voiceID: voiceID)
+
+            do {
+                isSynthesizing = (scheduledInFlightCount == 0)
+                let audio = try await synthesizeUtterance(
+                    at: nextToSchedule,
+                    engine: engine,
+                    voiceID: voiceID
+                )
+                guard !Task.isCancelled, playbackGeneration == generation else { return }
+                isSynthesizing = false
+
+                let utterance = utterances[nextToSchedule]
+                try scheduleAudio(
+                    audio,
+                    pauseAfter: utterance.pauseAfter,
+                    utteranceIndex: nextToSchedule,
+                    generation: generation
+                )
+                nextToSchedule += 1
+            } catch is CancellationError {
+                return
+            } catch {
+                guard playbackGeneration == generation else { return }
+                isSynthesizing = false
+                isPlaying = false
+                playbackError = "Speech synthesis failed: \(error.localizedDescription)"
+                updateNowPlayingInfo()
+                return
+            }
+        }
+    }
+
+    private func ensurePrefetch(from baseIndex: Int, engine: any SpeechEngine, voiceID: String) {
+        let upperBound = min(utterances.count, baseIndex + 4) // current + 3 ahead
+        for idx in baseIndex ..< upperBound {
+            if synthesisTasks[idx] != nil { continue }
+            let text = utterances[idx].spokenText
+            synthesisTasks[idx] = Task.detached(priority: .userInitiated) {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    return SynthesizedAudio(samples: [], sampleRate: 24_000)
+                }
+                return try await engine.synthesize(trimmed, voiceID: voiceID, speed: 1.0)
+            }
+        }
+
+        // Prune stale tasks behind current position.
+        let minKeep = max(0, currentUtteranceIndex - 1)
+        for key in synthesisTasks.keys where key < minKeep || key >= upperBound {
+            synthesisTasks[key]?.cancel()
+            synthesisTasks.removeValue(forKey: key)
+        }
+    }
+
+    private func synthesizeUtterance(
+        at index: Int,
+        engine: any SpeechEngine,
+        voiceID: String
+    ) async throws -> SynthesizedAudio {
+        ensurePrefetch(from: index, engine: engine, voiceID: voiceID)
+        guard let task = synthesisTasks[index] else {
+            return SynthesizedAudio(samples: [], sampleRate: 24_000)
+        }
+        return try await task.value
+    }
+
+    private func scheduleAudio(
+        _ audio: SynthesizedAudio,
+        pauseAfter: Double,
+        utteranceIndex: Int,
+        generation: UUID
+    ) throws {
+        let sampleRate = audio.sampleRate > 0 ? audio.sampleRate : 24_000
+        try configureAudioGraphIfNeeded(sampleRate: sampleRate)
+
+        let silenceFrames = max(0, Int(pauseAfter * sampleRate))
+        let totalFrames = max(1, audio.samples.count + silenceFrames)
+
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ),
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalFrames)) else {
+            throw NSError(domain: "PaperVoice.Audio", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unable to allocate audio buffer."])
+        }
+
+        buffer.frameLength = AVAudioFrameCount(totalFrames)
+        if let channelData = buffer.floatChannelData?[0] {
+            let speechCount = audio.samples.count
+            if speechCount > 0 {
+                audio.samples.withUnsafeBufferPointer { src in
+                    if let base = src.baseAddress {
+                        channelData.update(from: base, count: speechCount)
+                    }
+                }
+            }
+            let remaining = totalFrames - speechCount
+            if remaining > 0 {
+                channelData.advanced(by: speechCount).initialize(repeating: 0, count: remaining)
+            }
+        }
+
+        scheduledInFlightCount += 1
+        hasQueuedSession = true
+
+        playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleBufferCompleted(utteranceIndex: utteranceIndex, generation: generation)
+            }
+        }
+
+        if isPlaying, !playerNode.isPlaying {
+            playerNode.play()
+        }
+    }
+
+    private func handleBufferCompleted(utteranceIndex: Int, generation: UUID) {
+        guard playbackGeneration == generation else { return }
+
+        scheduledInFlightCount = max(0, scheduledInFlightCount - 1)
+        synthesisTasks.removeValue(forKey: utteranceIndex)
+
+        if let continuation = slotAvailableContinuation {
+            slotAvailableContinuation = nil
+            continuation.resume()
+        }
+
+        let nextIndex = utteranceIndex + 1
+        if nextIndex < utterances.count {
+            currentUtteranceIndex = nextIndex
+            saveCurrentProgress()
+            updateNowPlayingInfo()
+            if let engine = activeEngine {
+                ensurePrefetch(from: nextIndex, engine: engine, voiceID: activeVoiceID)
+            }
+        } else {
+            isPlaying = false
+            hasQueuedSession = false
+            updateNowPlayingInfo()
+        }
+    }
+
+    private func waitForBufferSlot() async {
+        await withCheckedContinuation { continuation in
+            slotAvailableContinuation = continuation
+        }
+    }
+
+    private func stopPlaybackAndResetQueue(preserveTasksInRange: Range<Int>? = nil) {
+        playbackGeneration = UUID()
+        pumpTask?.cancel()
+        pumpTask = nil
+
+        if let continuation = slotAvailableContinuation {
+            slotAvailableContinuation = nil
+            continuation.resume()
+        }
+
+        if let keep = preserveTasksInRange {
+            for (key, task) in synthesisTasks where !keep.contains(key) {
+                task.cancel()
+                synthesisTasks.removeValue(forKey: key)
+            }
+        } else {
+            cancelAllSynthesisTasks()
+        }
+
+        playerNode.stop()
+        scheduledInFlightCount = 0
+        hasQueuedSession = false
+        isPlaying = false
+        isSynthesizing = false
+        updateNowPlayingInfo()
+    }
+
+    private func cancelAllSynthesisTasks() {
+        for task in synthesisTasks.values {
+            task.cancel()
+        }
+        synthesisTasks.removeAll()
+    }
+
+    // MARK: - AVAudioEngine & AVAudioSession
+
+    private func configureAudioGraphIfNeeded(sampleRate: Double) throws {
+        if !isAudioGraphAttached {
+            audioEngine.attach(playerNode)
+            audioEngine.attach(timePitch)
+            isAudioGraphAttached = true
+        }
+
+        if configuredSampleRate != sampleRate {
+            let wasRunning = audioEngine.isRunning
+            if wasRunning {
+                audioEngine.pause()
+            }
+            guard let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sampleRate,
+                channels: 1,
+                interleaved: false
+            ) else {
+                throw NSError(domain: "PaperVoice.Audio", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid audio format."])
+            }
+            audioEngine.disconnectNodeInput(timePitch)
+            audioEngine.connect(playerNode, to: timePitch, format: format)
+            audioEngine.connect(timePitch, to: audioEngine.mainMixerNode, format: nil)
+            configuredSampleRate = sampleRate
+            timePitch.rate = Float(speed)
+            timePitch.pitch = 0
+        }
+
+        if !audioEngine.isRunning {
+            try audioEngine.start()
+        }
+    }
+
+    private func configureAndActivateAudioSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .spokenAudio, options: [])
+        try session.setActive(true)
+    }
+
+    private func deactivateAudioSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func setupAudioSessionObservers() {
+        let center = NotificationCenter.default
+
+        let interruptionToken = center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor [weak self] in
+                self?.handleInterruption(typeRaw: typeRaw, optionsRaw: optionsRaw)
+            }
+        }
+
+        let routeToken = center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor [weak self] in
+                self?.handleRouteChange(reasonRaw: reasonRaw)
+            }
+        }
+
+        observerTokens = [interruptionToken, routeToken]
+    }
+
+    private func handleInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
+        guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = isPlaying
+            if isPlaying {
+                pause()
+            }
+        case .ended:
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw ?? 0)
+            if wasPlayingBeforeInterruption, options.contains(.shouldResume) {
+                play()
+            }
+            wasPlayingBeforeInterruption = false
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleRouteChange(reasonRaw: UInt?) {
+        guard let reasonRaw, let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+        if reason == .oldDeviceUnavailable, isPlaying {
+            pause()
+        }
+    }
+
+    // MARK: - MPRemoteCommandCenter & MPNowPlayingInfoCenter
+
+    private func setupRemoteCommands() {
+        guard !remoteCommandsConfigured else { return }
+        remoteCommandsConfigured = true
+
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.isEnabled = true
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.play() }
+            return .success
+        }
+
+        center.pauseCommand.isEnabled = true
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.pause() }
+            return .success
+        }
+
+        center.togglePlayPauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.togglePlayPause() }
+            return .success
+        }
+
+        center.nextTrackCommand.isEnabled = true
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.nextSentence() }
+            return .success
+        }
+
+        center.previousTrackCommand.isEnabled = true
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.previousSentence() }
+            return .success
+        }
+
+        center.skipForwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.nextSentence() }
+            return .success
+        }
+
+        center.skipBackwardCommand.isEnabled = true
+        center.skipBackwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.previousSentence() }
+            return .success
+        }
+
+        center.changePlaybackRateCommand.isEnabled = true
+        center.changePlaybackRateCommand.supportedPlaybackRates = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5]
+        center.changePlaybackRateCommand.addTarget { [weak self] event in
+            guard let rateEvent = event as? MPChangePlaybackRateCommandEvent else {
+                return .commandFailed
+            }
+            let rate = Double(rateEvent.playbackRate)
+            Task { @MainActor [weak self] in
+                self?.speed = rate
+            }
+            return .success
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let paper, !utterances.isEmpty else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+
+        let section = currentSectionTitle ?? paper.authors.first ?? "PaperVoice"
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: paper.title,
+            MPMediaItemPropertyArtist: section,
+            MPMediaItemPropertyAlbumTitle: currentSectionTitle ?? paper.title,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentUtteranceIndex),
+            MPMediaItemPropertyPlaybackDuration: Double(max(1, utterances.count)),
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? speed : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
+        ]
+        if let activeEngine {
+            info[MPMediaItemPropertyComposer] = activeEngine.displayName
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    // MARK: - Persistence & Helpers
+
+    private func saveCurrentProgress() {
+        guard let paper, let currentUtterance, let libraryStore else { return }
+        libraryStore.saveProgress(utteranceID: currentUtterance.id, for: paper.id)
+    }
+
+    private nonisolated static func buildSpeechScript(
+        paper: Paper,
+        settings: SpeechSettings,
+        cacheURL: URL
+    ) async -> [Utterance] {
+        let verbalizer = FoundationModelsMathVerbalizer(cacheFileURL: cacheURL)
+        let builder = SpeechScriptBuilder(settings: settings, verbalizer: verbalizer)
+        return await builder.build(paper: paper)
+    }
+
+    private static func computeSectionTitles(for paper: Paper) -> [String: String] {
+        var result: [String: String] = [:]
+        var activeHeading = "Beginning"
+        for block in paper.blocks {
+            if case .heading(_, let number, let text) = block.kind {
+                if let number, !number.isEmpty {
+                    activeHeading = "\(number) \(text)"
+                } else {
+                    activeHeading = text
+                }
+            }
+            result[block.id] = activeHeading
+        }
+        return result
+    }
+}
