@@ -1,0 +1,952 @@
+import CoreGraphics
+import Foundation
+import PaperModel
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - SpellChecker De-hyphenation Helper
+
+private enum Dehyphenator {
+    static let compoundPrefixes: Set<String> = [
+        "non", "pre", "post", "re", "sub", "multi", "cross", "well", "high", "low",
+        "self", "anti", "semi", "co", "fine", "open", "large", "small", "state",
+        "zero", "few", "end", "real", "full", "long", "short", "two", "one", "three",
+        "chain", "security", "reasoning", "label", "domain", "task", "code", "model",
+        "class", "function", "rule", "preference", "instruction", "prompt", "llm"
+    ]
+
+    static func join(previous: String, next: String) -> String {
+        let trimmedPrev = previous.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+        let trimmedNext = next.replacingOccurrences(of: #"^\s+"#, with: "", options: .regularExpression)
+
+        guard trimmedPrev.hasSuffix("-") || trimmedPrev.hasSuffix("\u{00AD}"),
+              let lastWord = lastAlphaToken(in: String(trimmedPrev.dropLast())),
+              let firstWord = firstAlphaToken(in: trimmedNext) else {
+            if trimmedPrev.isEmpty { return trimmedNext }
+            if trimmedNext.isEmpty { return trimmedPrev }
+            return trimmedPrev + " " + trimmedNext
+        }
+
+        // Soft hyphen is always a line-break hyphen
+        if trimmedPrev.hasSuffix("\u{00AD}") {
+            return String(trimmedPrev.dropLast()) + trimmedNext
+        }
+
+        let joined = lastWord + firstWord
+        let lowerPrefix = lastWord.lowercased()
+        let keepHyphen: Bool
+        if compoundPrefixes.contains(lowerPrefix) && isValidWord(firstWord) && !isValidWord(joined) {
+            keepHyphen = true
+        } else if isValidWord(joined) {
+            keepHyphen = false
+        } else if isValidWord(lastWord) && isValidWord(firstWord) {
+            keepHyphen = true
+        } else {
+            keepHyphen = false
+        }
+
+        if keepHyphen {
+            return trimmedPrev + trimmedNext
+        } else {
+            return String(trimmedPrev.dropLast()) + trimmedNext
+        }
+    }
+
+    private static func lastAlphaToken(in s: String) -> String? {
+        guard let range = s.range(of: #"[A-Za-z]+$"#, options: .regularExpression) else { return nil }
+        return String(s[range])
+    }
+
+    private static func firstAlphaToken(in s: String) -> String? {
+        guard let range = s.range(of: #"^[A-Za-z]+"#, options: .regularExpression) else { return nil }
+        return String(s[range])
+    }
+
+    private static func isValidWord(_ word: String) -> Bool {
+        guard word.count >= 2 else { return false }
+        #if canImport(AppKit)
+        let range = NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
+        return range.location == NSNotFound
+        #elseif canImport(UIKit)
+        let checker = UITextChecker()
+        let range = checker.rangeOfMisspelledWord(in: word, range: NSRange(location: 0, length: word.utf16.count), startingAt: 0, wrap: false, language: "en")
+        return range.location == NSNotFound
+        #else
+        return false
+        #endif
+    }
+}
+
+// MARK: - Inline Builder (math, citations, cross-refs, footnoteRefs, styles)
+
+enum InlineBuilder {
+    private static let bracketCiteRegex = try! NSRegularExpression(pattern: #"\[\d+(?:\s*[-–,]\s*\d+)*\]"#)
+    private static let parenCiteRegex = try! NSRegularExpression(
+        pattern: #"\((?:[A-Z][A-Za-z\-']+(?:(?:\s+and\s+|\s*,\s*(?:and\s+)?)[A-Z][A-Za-z\-']+)*(?:\s+et\s+al\.?)?,?\s*(?:19|20)\d{2}[a-z]?(?:\s*;\s*[A-Z][A-Za-z\-']+(?:(?:\s+and\s+|\s*,\s*(?:and\s+)?)[A-Z][A-Za-z\-']+)*(?:\s+et\s+al\.?)?,?\s*(?:19|20)\d{2}[a-z]?)*)\)"#
+    )
+    private static let narrativeCiteRegex = try! NSRegularExpression(
+        pattern: #"\b[A-Z][A-Za-z\-']+(?:\s+(?:and|&)\s+[A-Z][A-Za-z\-']+|\s+et\s+al\.?)\s*\((?:19|20)\d{2}[a-z]?\)"#
+    )
+    private static let crossRefRegex = try! NSRegularExpression(
+        pattern: #"\b(?:Figure|Fig\.|Table|Eq\.|Equation|Section|Sec\.|Appendix|Listing|Algorithm)\s+(?:\(?\d+(?:\.\d+)*\)?|[A-Z](?:\.\d+)*)\b"#
+    )
+
+    static func buildInlines(from lines: [ExtractedLine], footnoteMarks: [String: String]) -> [Inline] {
+        guard !lines.isEmpty else { return [] }
+        var rawInlines: [Inline] = []
+
+        for (lineIdx, line) in lines.enumerated() {
+            if lineIdx > 0 {
+                // Join line break with de-hyphenation on the trailing text inline
+                let nextText = line.text
+                if case .text(let prevStr, let prevStyle)? = rawInlines.last {
+                    let prevTrimmed = prevStr.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+                    if prevTrimmed.hasSuffix("-") || prevTrimmed.hasSuffix("\u{00AD}") {
+                        let firstWord = nextText.trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
+                        let combined = Dehyphenator.join(previous: prevTrimmed, next: firstWord)
+                        // Replace prev trailing word + hyphen, and strip firstWord from current line's spans
+                        if let lastWordRange = prevTrimmed.range(of: #"[A-Za-z]+[-\u{00AD}]$"#, options: .regularExpression) {
+                            let prefix = String(prevTrimmed[..<lastWordRange.lowerBound])
+                            let mergedWord = Dehyphenator.join(previous: String(prevTrimmed[lastWordRange]), next: firstWord)
+                            rawInlines[rawInlines.count - 1] = .text(prefix + mergedWord, style: prevStyle)
+                            var remainingLine = line
+                            stripPrefixChars(firstWord.count, from: &remainingLine)
+                            rawInlines.append(contentsOf: convertLineSpans(remainingLine, footnoteMarks: footnoteMarks))
+                            continue
+                        }
+                        _ = combined
+                    }
+                }
+                if case .text(let s, let st)? = rawInlines.last, !s.hasSuffix(" ") {
+                    rawInlines[rawInlines.count - 1] = .text(s + " ", style: st)
+                } else {
+                    rawInlines.append(.text(" "))
+                }
+            }
+            rawInlines.append(contentsOf: convertLineSpans(line, footnoteMarks: footnoteMarks))
+        }
+
+        let coalesced = coalesceTextInlines(rawInlines)
+        return parseCitationsAndCrossRefs(coalesced)
+    }
+
+    static func buildInlines(fromPlainText text: String) -> [Inline] {
+        parseCitationsAndCrossRefs([.text(text)])
+    }
+
+    private static func stripPrefixChars(_ count: Int, from line: inout ExtractedLine) {
+        var remaining = count
+        var newSpans: [ExtractedSpan] = []
+        var skippingLeadingSpaces = true
+        for var span in line.spans {
+            if skippingLeadingSpaces {
+                let trimmed = span.text.drop(while: { $0 == " " })
+                if trimmed.isEmpty { continue }
+                span.text = String(trimmed)
+                skippingLeadingSpaces = false
+            }
+            if remaining > 0 {
+                if span.text.count <= remaining {
+                    remaining -= span.text.count
+                    continue
+                } else {
+                    span.text = String(span.text.dropFirst(remaining))
+                    remaining = 0
+                }
+            }
+            newSpans.append(span)
+        }
+        line.spans = newSpans
+    }
+
+    private static func convertLineSpans(_ line: ExtractedLine, footnoteMarks: [String: String]) -> [Inline] {
+        var out: [Inline] = []
+        var mathBuffer = ""
+        var inMathRun = false
+
+        func flushMath() {
+            if !mathBuffer.isEmpty {
+                out.append(.math(latex: nil, fallbackText: mathBuffer.trimmingCharacters(in: .whitespaces)))
+                mathBuffer = ""
+            }
+            inMathRun = false
+        }
+
+        for (idx, span) in line.spans.enumerated() {
+            let trimmed = span.text.trimmingCharacters(in: .whitespaces)
+
+            // Footnote reference check (superscript matching a footnote mark on this page)
+            if span.isSuperscript, let fnID = footnoteMarks[trimmed] {
+                flushMath()
+                out.append(.footnoteRef(footnoteID: fnID, mark: trimmed))
+                continue
+            }
+
+            // Inline math detection
+            let isMathSymbolRun = containsInlineMathSymbol(span.text)
+            let isMathVariableSub = (span.isSubscript || span.isSuperscript) && inMathRun
+            let isSingleItalicVarWithSub: Bool = {
+                guard span.isItalic && trimmed.count == 1 && trimmed.first?.isLetter == true else { return false }
+                let nextIsSubOrSup = idx + 1 < line.spans.count && (line.spans[idx + 1].isSubscript || line.spans[idx + 1].isSuperscript)
+                return nextIsSubOrSup
+            }()
+
+            if span.isMathFont || isMathSymbolRun || isMathVariableSub || isSingleItalicVarWithSub {
+                inMathRun = true
+                mathBuffer += span.text
+                continue
+            }
+
+            // Bridge short math connectors inside an active math run
+            if inMathRun && trimmed.count <= 2 && trimmed.allSatisfy({ "=<>+-−,()[]|".contains($0) }) {
+                mathBuffer += span.text
+                continue
+            }
+
+            flushMath()
+            var style: InlineStyle = []
+            if span.isBold { style.insert(.bold) }
+            if span.isItalic { style.insert(.italic) }
+            if span.isMonospace { style.insert(.monospace) }
+            if span.isSuperscript { style.insert(.superscript) }
+            if span.isSubscript { style.insert(.subscript_) }
+            out.append(.text(span.text, style: style))
+        }
+        flushMath()
+        return out
+    }
+
+    private static func containsInlineMathSymbol(_ text: String) -> Bool {
+        let mathChars: Set<Character> = [
+            "∑", "∏", "∫", "∈", "∉", "∀", "∃", "≈", "≤", "≥", "≠", "→", "←",
+            "↔", "↦", "≻", "≺", "σ", "λ", "θ", "α", "β", "γ", "δ", "ε", "μ",
+            "π", "φ", "ψ", "ω", "∇", "∂", "∞", "√", "±", "×", "÷"
+        ]
+        return text.contains { mathChars.contains($0) }
+    }
+
+    private static func coalesceTextInlines(_ inlines: [Inline]) -> [Inline] {
+        var result: [Inline] = []
+        for item in inlines {
+            if case .text(let s, let st) = item {
+                if s.isEmpty { continue }
+                if case .text(let prevS, let prevSt)? = result.last, prevSt == st {
+                    result[result.count - 1] = .text(prevS + s, style: st)
+                } else {
+                    result.append(item)
+                }
+            } else {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    private static func parseCitationsAndCrossRefs(_ inlines: [Inline]) -> [Inline] {
+        var result: [Inline] = []
+        for item in inlines {
+            guard case .text(let str, let style) = item, !style.contains(.monospace) else {
+                result.append(item)
+                continue
+            }
+            result.append(contentsOf: splitTextCitationsAndRefs(str, style: style))
+        }
+        return result
+    }
+
+    private static func splitTextCitationsAndRefs(_ str: String, style: InlineStyle) -> [Inline] {
+        let ns = str as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        enum MatchKind {
+            case citation(keys: [String])
+            case crossRef
+        }
+        struct Hit {
+            var range: NSRange
+            var kind: MatchKind
+        }
+
+        var hits: [Hit] = []
+        for m in bracketCiteRegex.matches(in: str, range: fullRange) {
+            let raw = ns.substring(with: m.range)
+            let keys = raw.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            hits.append(Hit(range: m.range, kind: .citation(keys: keys)))
+        }
+        for m in parenCiteRegex.matches(in: str, range: fullRange) {
+            let raw = ns.substring(with: m.range)
+            let keys = raw.trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+                .split(separator: ";")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            hits.append(Hit(range: m.range, kind: .citation(keys: keys)))
+        }
+        for m in narrativeCiteRegex.matches(in: str, range: fullRange) {
+            let raw = ns.substring(with: m.range)
+            hits.append(Hit(range: m.range, kind: .citation(keys: [raw])))
+        }
+        for m in crossRefRegex.matches(in: str, range: fullRange) {
+            hits.append(Hit(range: m.range, kind: .crossRef))
+        }
+
+        guard !hits.isEmpty else { return [.text(str, style: style)] }
+        hits.sort {
+            if $0.range.location != $1.range.location { return $0.range.location < $1.range.location }
+            return $0.range.length > $1.range.length
+        }
+
+        var out: [Inline] = []
+        var cursor = 0
+        for hit in hits {
+            guard hit.range.location >= cursor else { continue }
+            if hit.range.location > cursor {
+                let prefix = ns.substring(with: NSRange(location: cursor, length: hit.range.location - cursor))
+                if !prefix.isEmpty { out.append(.text(prefix, style: style)) }
+            }
+            let matched = ns.substring(with: hit.range)
+            switch hit.kind {
+            case .citation(let keys):
+                out.append(.citation(display: matched, keys: keys))
+            case .crossRef:
+                out.append(.crossRef(display: matched, targetBlockID: nil))
+            }
+            cursor = hit.range.location + hit.range.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor)
+            if !tail.isEmpty { out.append(.text(tail, style: style)) }
+        }
+        return out
+    }
+}
+
+// MARK: - Block Builder
+
+struct PageProcessedElements: Sendable {
+    var pageIndex: Int
+    var pageBounds: CGRect
+    var layout: ColumnLayout
+    var orderedElements: [PageElement]
+    var footnoteMarks: [String: String]
+}
+
+enum BlockBuilder {
+    static func buildPaper(
+        pages: [PageProcessedElements],
+        footnotes: [Footnote],
+        bodyFontSize: CGFloat,
+        arxivID: String?,
+        fallbackTitle: String
+    ) -> Paper {
+        var title = fallbackTitle
+        var authors: [String] = []
+        var blocks: [Block] = []
+        var currentRole: BlockRole = .front
+        var nextBlockIndex = 0
+
+        func appendBlock(_ kind: BlockKind, role: BlockRole? = nil, pageIndex: Int) {
+            let id = "b\(nextBlockIndex)"
+            nextBlockIndex += 1
+            blocks.append(Block(id: id, kind: kind, role: role ?? currentRole, pageIndex: pageIndex))
+        }
+
+        // 1. Extract Title & Authors from page 0 top elements
+        var consumedPage0FrontLineIDs = Set<Int>()
+        if let p0 = pages.first {
+            let frontResult = extractFrontMatter(from: p0, bodyFontSize: bodyFontSize)
+            if let t = frontResult.title, !t.isEmpty { title = t }
+            authors = frontResult.authors
+            consumedPage0FrontLineIDs = frontResult.consumedLineIDs
+            for blockKind in frontResult.frontBlocks {
+                appendBlock(blockKind, role: .front, pageIndex: 0)
+            }
+        }
+
+        // 2. Walk pages and elements in reading order
+        for page in pages {
+            let colMetrics = computeColumnMetrics(elements: page.orderedElements, layout: page.layout, pageWidth: page.pageBounds.width)
+            var pendingLines: [ExtractedLine] = []
+
+            func flushPendingLines() {
+                guard !pendingLines.isEmpty else { return }
+                if currentRole == .references {
+                    let refBlocks = buildReferenceBlocks(lines: pendingLines, colMetrics: colMetrics, footnoteMarks: page.footnoteMarks)
+                    for ref in refBlocks {
+                        appendBlock(ref, role: .references, pageIndex: page.pageIndex)
+                    }
+                } else {
+                    let built = buildProseBlocks(
+                        lines: pendingLines,
+                        colMetrics: colMetrics,
+                        bodyFontSize: bodyFontSize,
+                        footnoteMarks: page.footnoteMarks,
+                        currentRole: currentRole
+                    )
+                    for b in built {
+                        appendBlock(b, role: currentRole, pageIndex: page.pageIndex)
+                    }
+                }
+                pendingLines.removeAll()
+            }
+
+            for element in page.orderedElements {
+                switch element.kind {
+                case .equation(let eq):
+                    flushPendingLines()
+                    appendBlock(.equation(Equation(latex: nil, number: eq.number, imagePath: eq.imagePath, rawText: eq.rawText)), pageIndex: page.pageIndex)
+
+                case .table(let tbl):
+                    flushPendingLines()
+                    let capInlines = tbl.captionText.isEmpty ? [] : InlineBuilder.buildInlines(fromPlainText: tbl.captionText)
+                    let notesInlines = tbl.noteTexts.map { InlineBuilder.buildInlines(fromPlainText: $0) }
+                    appendBlock(.table(Table(
+                        label: tbl.label,
+                        caption: capInlines,
+                        rows: tbl.rows,
+                        headerRowCount: tbl.headerRowCount,
+                        notes: notesInlines,
+                        imagePath: tbl.imagePath
+                    )), pageIndex: page.pageIndex)
+
+                case .figure(let fig):
+                    flushPendingLines()
+                    let capInlines = fig.captionText.isEmpty ? [] : InlineBuilder.buildInlines(fromPlainText: fig.captionText)
+                    appendBlock(.figure(Figure(
+                        label: fig.label,
+                        caption: capInlines,
+                        imagePaths: fig.imagePaths
+                    )), pageIndex: page.pageIndex)
+
+                case .line(let line):
+                    if page.pageIndex == 0 && consumedPage0FrontLineIDs.contains(line.id) {
+                        continue
+                    }
+
+                    // Check if this line is a heading (and whether it transitions BlockRole)
+                    if let heading = parseHeading(line: line, bodyFontSize: bodyFontSize, currentRole: currentRole) {
+                        flushPendingLines()
+                        currentRole = nextRole(forHeading: heading.text, number: heading.number, currentRole: currentRole)
+                        appendBlock(.heading(level: heading.level, number: heading.number, text: heading.text), role: currentRole, pageIndex: page.pageIndex)
+                        continue
+                    }
+
+                    // Transition from .front to .abstract if first body paragraph on page 0 has no explicit "Abstract" heading
+                    if page.pageIndex == 0 && currentRole == .front {
+                        let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if t.hasPrefix("Abstract") || t.count > 45 {
+                            currentRole = .abstract
+                        }
+                    }
+
+                    // Flush if paragraph break from previous line in pendingLines
+                    if let prev = pendingLines.last,
+                       shouldBreakParagraph(prev: prev, next: line, colMetrics: colMetrics, bodyFontSize: bodyFontSize, role: currentRole) {
+                        flushPendingLines()
+                    }
+                    pendingLines.append(line)
+                }
+            }
+
+            flushPendingLines()
+        }
+
+        // 3. Resolve crossRef targetBlockIDs
+        blocks = resolveCrossReferences(blocks: blocks)
+
+        return Paper(
+            title: title,
+            authors: authors,
+            arxivID: arxivID,
+            source: .pdfOnDevice,
+            blocks: blocks,
+            footnotes: footnotes
+        )
+    }
+
+    // MARK: - Front Matter
+
+    private struct FrontMatterResult {
+        var title: String?
+        var authors: [String]
+        var frontBlocks: [BlockKind]
+        var consumedLineIDs: Set<Int>
+    }
+
+    private static func extractFrontMatter(from page: PageProcessedElements, bodyFontSize: CGFloat) -> FrontMatterResult {
+        let topLines: [ExtractedLine] = page.orderedElements.compactMap { el in
+            guard case .line(let l) = el.kind else { return nil }
+            return l.midY > page.pageBounds.height * 0.45 ? l : nil
+        }
+        guard !topLines.isEmpty else { return FrontMatterResult(title: nil, authors: [], frontBlocks: [], consumedLineIDs: []) }
+
+        // Title = largest font lines in top half of page 0
+        let maxFont = topLines.map(\.fontSize).max() ?? bodyFontSize
+        var titleLines: [ExtractedLine] = []
+        var seenAbstractOrSection = false
+        for line in topLines {
+            let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.lowercased() == "abstract" || t.range(of: #"^1\s+[A-Z]"#, options: .regularExpression) != nil {
+                seenAbstractOrSection = true
+                break
+            }
+            if line.fontSize >= max(maxFont - 1.2, bodyFontSize * 1.2) {
+                titleLines.append(line)
+            } else if !titleLines.isEmpty {
+                break
+            }
+        }
+        _ = seenAbstractOrSection
+
+        var consumed = Set(titleLines.map(\.id))
+        let titleText = titleLines.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: " ")
+
+        // Authors & affiliations below title until Abstract / section 1 / long paragraph
+        var authorLines: [ExtractedLine] = []
+        var affiliationLines: [ExtractedLine] = []
+        if let lastTitle = titleLines.last {
+            let belowTitle = topLines.filter { $0.midY < lastTitle.minY && !consumed.contains($0.id) }
+            var inAffiliations = false
+            for line in belowTitle {
+                let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if t.lowercased() == "abstract" || t.lowercased().hasPrefix("abstract—") || t.range(of: #"^1\s+[A-Z]"#, options: .regularExpression) != nil {
+                    break
+                }
+                if t.count > 110 && !t.contains(",") { break } // body prose
+                if t.contains("@") || t.lowercased().contains("university") || t.lowercased().contains("institute")
+                    || t.lowercased().contains("singapore") || t.lowercased().contains("department")
+                    || t.lowercased().contains("school of") {
+                    inAffiliations = true
+                }
+                if !inAffiliations && authorLines.count < 5 && (line.fontSize >= bodyFontSize * 0.95 || line.isBold || t.contains(",")) {
+                    authorLines.append(line)
+                    consumed.insert(line.id)
+                } else if inAffiliations && affiliationLines.count < 8 {
+                    affiliationLines.append(line)
+                    consumed.insert(line.id)
+                } else {
+                    break
+                }
+            }
+        }
+
+        let authors = parseAuthors(from: authorLines)
+        var frontBlocks: [BlockKind] = []
+        if !titleText.isEmpty {
+            frontBlocks.append(.heading(level: 1, number: nil, text: titleText))
+        }
+        if !authors.isEmpty {
+            frontBlocks.append(.paragraph([.text(authors.joined(separator: ", "))]))
+        }
+        if !affiliationLines.isEmpty {
+            let affText = affiliationLines.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n")
+            frontBlocks.append(.paragraph([.text(affText)]))
+        }
+
+        return FrontMatterResult(
+            title: titleText.isEmpty ? nil : titleText,
+            authors: authors,
+            frontBlocks: frontBlocks,
+            consumedLineIDs: consumed
+        )
+    }
+
+    private static func parseAuthors(from lines: [ExtractedLine]) -> [String] {
+        guard !lines.isEmpty else { return [] }
+        // Build text skipping superscript affiliation markers
+        let rawPieces = lines.map { line -> String in
+            line.spans.filter { !$0.isSuperscript }.map(\.text).joined()
+        }
+        var joined = rawPieces.joined(separator: " ")
+        joined = joined.replacingOccurrences(of: #"[*†‡§¶♦♠♣]"#, with: "", options: .regularExpression)
+        joined = joined.replacingOccurrences(of: #"\band\b"#, with: ",", options: .regularExpression)
+        return joined
+            .split(separator: ",")
+            .map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: #"\d+$"#, with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            .filter { $0.count >= 3 && $0.contains(" ") }
+    }
+
+    // MARK: - Headings & Roles
+
+    private struct HeadingMatch {
+        var level: Int
+        var number: String?
+        var text: String
+    }
+
+    private static func parseHeading(line: ExtractedLine, bodyFontSize: CGFloat, currentRole: BlockRole) -> HeadingMatch? {
+        let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t.count <= 140 else { return nil }
+        // Headings don't usually end in sentence punctuation
+        if t.hasSuffix(".") && !t.lowercased().hasPrefix("appendix") { return nil }
+
+        // Numbered: "3.2.1 ..." -> level 3, "3.2 ..." -> level 2, "1 ..." -> level 1
+        if let m = matchRegex(#"^(\d+\.\d+\.\d+)\s+([A-Za-z].*)$"#, in: t) {
+            if line.isBold || line.fontSize >= bodyFontSize * 0.98 {
+                return HeadingMatch(level: 3, number: m[1], text: m[2])
+            }
+        }
+        if let m = matchRegex(#"^(\d+\.\d+)\s+([A-Za-z].*)$"#, in: t) {
+            if line.isBold || line.fontSize >= bodyFontSize * 1.02 {
+                return HeadingMatch(level: 2, number: m[1], text: m[2])
+            }
+        }
+        if let m = matchRegex(#"^(\d+)\.?\s+([A-Z][A-Za-z0-9\s:,\-–—/()]+)$"#, in: t) {
+            if (line.isBold || line.fontSize >= bodyFontSize * 1.05) && m[2].count >= 3 && m[2].split(separator: " ").count <= 14 {
+                return HeadingMatch(level: 1, number: m[1], text: m[2])
+            }
+        }
+
+        // Appendix letter numbering: "A Appendix", "A.1 Preference Dataset"
+        if let m = matchRegex(#"^([A-Z]\.\d+)\s+([A-Za-z].*)$"#, in: t),
+           currentRole == .references || currentRole == .appendix || line.isBold {
+            return HeadingMatch(level: 2, number: m[1], text: m[2])
+        }
+        if let m = matchRegex(#"^([A-Z])\s+(Appendix.*)$"#, in: t),
+           currentRole == .references || currentRole == .appendix || line.isBold {
+            return HeadingMatch(level: 1, number: m[1], text: m[2])
+        }
+
+        // IEEE Roman numerals: "I. INTRODUCTION"
+        if let m = matchRegex(#"^([IVX]+)\.\s+([A-Z][A-Z\s\-:]+)$"#, in: t), line.isBold || line.fontSize >= bodyFontSize {
+            return HeadingMatch(level: 1, number: m[1], text: m[2])
+        }
+
+        // Standard unnumbered section headings
+        let lower = t.lowercased()
+        let unnumberedSections: Set<String> = [
+            "abstract", "introduction", "related work", "background", "methodology",
+            "method", "approach", "experimental setup", "experiments", "evaluation",
+            "results", "discussion", "threats to validity", "conclusion", "conclusions",
+            "acknowledgements", "acknowledgments", "references", "bibliography", "appendix"
+        ]
+        if unnumberedSections.contains(lower) && (line.isBold || line.fontSize >= bodyFontSize * 0.98) {
+            return HeadingMatch(level: 1, number: nil, text: t)
+        }
+
+        // General bold/larger standalone short line (not a list/URL/caption)
+        if (line.fontSize >= bodyFontSize * 1.12 || (line.isBold && line.fontSize >= bodyFontSize))
+            && t.split(separator: " ").count <= 12
+            && !t.contains("://")
+            && t.range(of: #"^(?:Figure|Fig\.|Table)\s+"#, options: .regularExpression) == nil
+            && currentRole != .references {
+            return HeadingMatch(level: line.fontSize >= bodyFontSize * 1.15 ? 1 : 2, number: nil, text: t)
+        }
+
+        return nil
+    }
+
+    private static func nextRole(forHeading text: String, number: String?, currentRole: BlockRole) -> BlockRole {
+        let lower = text.lowercased()
+        if lower == "abstract" { return .abstract }
+        if lower == "references" || lower == "bibliography" { return .references }
+        if lower.contains("acknowledg") { return .acknowledgements }
+        if lower.hasPrefix("appendix") || (currentRole == .references && (number?.first?.isLetter == true)) {
+            return .appendix
+        }
+        if currentRole == .front || currentRole == .abstract {
+            return .body
+        }
+        return currentRole
+    }
+
+    // MARK: - Column Metrics & Paragraph Grouping
+
+    private struct ColumnMetrics {
+        var leftEdge: CGFloat
+        var rightEdge: CGFloat
+        var midLeftEdge: CGFloat
+        var midRightEdge: CGFloat
+        var gutterX: CGFloat?
+    }
+
+    private static func computeColumnMetrics(elements: [PageElement], layout: ColumnLayout, pageWidth: CGFloat) -> ColumnMetrics {
+        let lines: [ExtractedLine] = elements.compactMap {
+            if case .line(let l) = $0.kind { return l }
+            return nil
+        }
+        switch layout {
+        case .singleColumn:
+            let minXs = lines.map(\.minX).sorted()
+            let maxXs = lines.map(\.maxX).sorted()
+            let left = minXs.isEmpty ? pageWidth * 0.1 : minXs[minXs.count / 10]
+            let right = maxXs.isEmpty ? pageWidth * 0.9 : maxXs[(maxXs.count * 9) / 10]
+            return ColumnMetrics(leftEdge: left, rightEdge: right, midLeftEdge: left, midRightEdge: right, gutterX: nil)
+        case .twoColumn(let gutterX):
+            let lLines = lines.filter { $0.midX <= gutterX }
+            let rLines = lines.filter { $0.midX > gutterX }
+            let lMin = lLines.map(\.minX).sorted()
+            let lMax = lLines.map(\.maxX).sorted()
+            let rMin = rLines.map(\.minX).sorted()
+            let rMax = rLines.map(\.maxX).sorted()
+            return ColumnMetrics(
+                leftEdge: lMin.isEmpty ? pageWidth * 0.08 : lMin[lMin.count / 10],
+                rightEdge: lMax.isEmpty ? gutterX - 8 : lMax[(lMax.count * 9) / 10],
+                midLeftEdge: rMin.isEmpty ? gutterX + 8 : rMin[rMin.count / 10],
+                midRightEdge: rMax.isEmpty ? pageWidth * 0.92 : rMax[(rMax.count * 9) / 10],
+                gutterX: gutterX
+            )
+        }
+    }
+
+    private static func columnEdges(for line: ExtractedLine, metrics: ColumnMetrics) -> (left: CGFloat, right: CGFloat) {
+        if let g = metrics.gutterX {
+            return line.midX <= g ? (metrics.leftEdge, metrics.rightEdge) : (metrics.midLeftEdge, metrics.midRightEdge)
+        }
+        return (metrics.leftEdge, metrics.rightEdge)
+    }
+
+    private static func shouldBreakParagraph(
+        prev: ExtractedLine,
+        next: ExtractedLine,
+        colMetrics: ColumnMetrics,
+        bodyFontSize: CGFloat,
+        role: BlockRole
+    ) -> Bool {
+        // Crossed column or large vertical jump -> new paragraph
+        if let g = colMetrics.gutterX {
+            let prevLeft = prev.midX <= g
+            let nextLeft = next.midX <= g
+            if prevLeft != nextLeft { return true }
+        }
+        let vGap = prev.minY - next.maxY
+        if vGap > max(prev.fontSize, next.fontSize) * 0.85 || vGap < -prev.fontSize {
+            return true
+        }
+
+        // List item start always breaks
+        let nextTrim = next.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isBulletOrOrderedStart(nextTrim) { return true }
+
+        // Monospace transition breaks
+        let prevMono = prev.spans.allSatisfy { $0.isMonospace || $0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        let nextMono = next.spans.allSatisfy { $0.isMonospace || $0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+        if prevMono != nextMono { return true }
+
+        let (colLeft, colRight) = columnEdges(for: next, metrics: colMetrics)
+        let prevTrim = prev.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevEndsSentence = prevTrim.last.map { ".?!:\")”".contains($0) } ?? false
+
+        if role == .references {
+            // In references: numbered [N] start or unindented start after indented/short prev line starts new ref
+            if nextTrim.range(of: #"^\[\d+\]\s+"#, options: .regularExpression) != nil { return true }
+            if next.minX <= colLeft + 4 && (prev.minX > colLeft + 6 || prev.maxX < colRight - 22) && prevEndsSentence {
+                return true
+            }
+            return false
+        }
+
+        // Indented first line of new paragraph (common in two-column LaTeX papers)
+        if next.minX - colLeft >= 6.0 && (prevEndsSentence || prev.maxX < colRight - 15) {
+            return true
+        }
+        // Short line ending a sentence
+        if prev.maxX < colRight - 35 && prevEndsSentence {
+            return true
+        }
+
+        return false
+    }
+
+    private static func buildProseBlocks(
+        lines: [ExtractedLine],
+        colMetrics: ColumnMetrics,
+        bodyFontSize: CGFloat,
+        footnoteMarks: [String: String],
+        currentRole: BlockRole
+    ) -> [BlockKind] {
+        // Check for pure monospace code block
+        let monoLineCount = lines.filter { l in
+            let nonWS = l.spans.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
+            return !nonWS.isEmpty && nonWS.filter(\.isMonospace).count * 2 >= nonWS.count
+        }.count
+        if monoLineCount == lines.count && lines.count >= 2 {
+            let codeText = lines.map { $0.text }.joined(separator: "\n")
+            return [.code(caption: nil, text: codeText)]
+        }
+
+        // Check for list items
+        let listLines = lines.filter { isBulletOrOrderedStart($0.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if !listLines.isEmpty && isBulletOrOrderedStart(lines[0].text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            let firstTrim = lines[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ordered = firstTrim.range(of: #"^(?:\d+[.)]|\(\d+\)|[a-z]\))"#, options: .regularExpression) != nil
+            var items: [[ExtractedLine]] = []
+            for line in lines {
+                let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isBulletOrOrderedStart(t) {
+                    items.append([stripListMarker(line)])
+                } else if !items.isEmpty {
+                    items[items.count - 1].append(line)
+                }
+            }
+            return [.list(ordered: ordered, items: items.map { InlineBuilder.buildInlines(from: $0, footnoteMarks: footnoteMarks) })]
+        }
+
+        let inlines = InlineBuilder.buildInlines(from: lines, footnoteMarks: footnoteMarks)
+        if inlines.isEmpty { return [] }
+        return [.paragraph(inlines)]
+    }
+
+    private static func buildReferenceBlocks(
+        lines: [ExtractedLine],
+        colMetrics: ColumnMetrics,
+        footnoteMarks: [String: String]
+    ) -> [BlockKind] {
+        var entries: [[ExtractedLine]] = []
+        let colLeftBase = colMetrics.leftEdge
+
+        for line in lines {
+            let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let (colLeft, _) = columnEdges(for: line, metrics: colMetrics)
+            let startsBracket = t.range(of: #"^\[\d+\]\s*"#, options: .regularExpression) != nil
+            let startsAuthor = line.minX <= colLeft + 4 && t.range(of: #"^[A-Z][A-Za-z\-']+,"#, options: .regularExpression) != nil
+
+            if entries.isEmpty || startsBracket || (startsAuthor && (entries.last?.last?.minX ?? colLeftBase) > colLeft + 6) {
+                entries.append([line])
+            } else {
+                entries[entries.count - 1].append(line)
+            }
+        }
+
+        return entries.map { entryLines in
+            let firstText = entryLines[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var label: String?
+            var linesToUse = entryLines
+            if let m = matchRegex(#"^(\[\d+\])\s*(.*)$"#, in: firstText) {
+                label = m[1]
+                var firstLine = entryLines[0]
+                if let range = firstLine.text.range(of: m[1]) {
+                    let prefixLen = firstLine.text.distance(from: firstLine.text.startIndex, to: range.upperBound)
+                    var remaining = prefixLen
+                    firstLine.spans = firstLine.spans.compactMap { s -> ExtractedSpan? in
+                        if remaining <= 0 { return s }
+                        if s.text.count <= remaining { remaining -= s.text.count; return nil }
+                        var copy = s
+                        copy.text = String(s.text.dropFirst(remaining)).trimmingCharacters(in: .whitespaces)
+                        remaining = 0
+                        return copy.text.isEmpty ? nil : copy
+                    }
+                }
+                linesToUse[0] = firstLine
+            }
+            let content = InlineBuilder.buildInlines(from: linesToUse, footnoteMarks: footnoteMarks)
+            return .reference(label: label, content: content)
+        }
+    }
+
+    private static func isBulletOrOrderedStart(_ t: String) -> Bool {
+        t.range(of: #"^(?:[•◦▪‣]|–\s+|-\s+|\d{1,2}\.\s+|\(\d{1,2}\)\s+)"#, options: .regularExpression) != nil
+    }
+
+    private static func stripListMarker(_ line: ExtractedLine) -> ExtractedLine {
+        let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let m = t.range(of: #"^(?:[•◦▪‣]|–\s+|-\s+|\d{1,2}\.\s+|\(\d{1,2}\)\s+)\s*"#, options: .regularExpression) else {
+            return line
+        }
+        let dropCount = t.distance(from: t.startIndex, to: m.upperBound)
+        var copy = line
+        var remaining = dropCount + (line.text.prefix(while: { $0 == " " }).count)
+        copy.spans = line.spans.compactMap { s -> ExtractedSpan? in
+            if remaining <= 0 { return s }
+            if s.text.count <= remaining { remaining -= s.text.count; return nil }
+            var c = s
+            c.text = String(s.text.dropFirst(remaining))
+            remaining = 0
+            return c
+        }
+        copy.text = copy.spans.map(\.text).joined()
+        return copy
+    }
+
+    private static func resolveCrossReferences(blocks: [Block]) -> [Block] {
+        var targets: [String: String] = [:]
+        for b in blocks {
+            switch b.kind {
+            case .figure(let f):
+                if let lbl = f.label {
+                    targets[lbl.lowercased()] = b.id
+                    if let num = lbl.split(separator: " ").last {
+                        targets["fig. \(num.lowercased())"] = b.id
+                        targets["figure \(num.lowercased())"] = b.id
+                    }
+                }
+            case .table(let t):
+                if let lbl = t.label {
+                    targets[lbl.lowercased()] = b.id
+                    if let num = lbl.split(separator: " ").last {
+                        targets["table \(num.lowercased())"] = b.id
+                    }
+                }
+            case .equation(let e):
+                if let num = e.number {
+                    let bare = num.trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+                    targets["eq. \(num)"] = b.id
+                    targets["eq. \(bare)"] = b.id
+                    targets["equation \(bare)"] = b.id
+                    targets["equation \(num)"] = b.id
+                }
+            case .heading(_, let num, _):
+                if let num {
+                    targets["section \(num.lowercased())"] = b.id
+                    targets["sec. \(num.lowercased())"] = b.id
+                    if num.first?.isLetter == true {
+                        targets["appendix \(num.lowercased())"] = b.id
+                    }
+                }
+            default:
+                break
+            }
+        }
+
+        func mapInlines(_ inlines: [Inline]) -> [Inline] {
+            inlines.map { inline in
+                if case .crossRef(let display, _) = inline {
+                    let normalized = display.lowercased().replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                    return .crossRef(display: display, targetBlockID: targets[normalized])
+                }
+                return inline
+            }
+        }
+
+        return blocks.map { block in
+            var b = block
+            switch b.kind {
+            case .paragraph(let inlines):
+                b.kind = .paragraph(mapInlines(inlines))
+            case .list(let ordered, let items):
+                b.kind = .list(ordered: ordered, items: items.map(mapInlines))
+            case .table(var tbl):
+                tbl.caption = mapInlines(tbl.caption)
+                tbl.notes = tbl.notes.map(mapInlines)
+                b.kind = .table(tbl)
+            case .figure(var fig):
+                fig.caption = mapInlines(fig.caption)
+                b.kind = .figure(fig)
+            case .reference(let label, let content):
+                b.kind = .reference(label: label, content: mapInlines(content))
+            default:
+                break
+            }
+            return b
+        }
+    }
+
+    private static func matchRegex(_ pattern: String, in text: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) else {
+            return nil
+        }
+        let ns = text as NSString
+        return (0..<match.numberOfRanges).map { idx in
+            let r = match.range(at: idx)
+            return r.location != NSNotFound ? ns.substring(with: r) : ""
+        }
+    }
+}
