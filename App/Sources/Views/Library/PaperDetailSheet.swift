@@ -127,6 +127,10 @@ struct PaperDetailSheet: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
 
+                if paper.topics != nil {
+                    TopicChipsView(topics: paper.topics, limit: 2)
+                }
+
                 if !paper.authors.isEmpty {
                     Text(paper.authors.joined(separator: ", "))
                         .font(.subheadline)

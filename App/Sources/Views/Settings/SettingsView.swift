@@ -17,6 +17,7 @@ struct SettingsView: View {
             voiceEngineSection
             speechRulesSection
             questionsSection
+            topicsSection
             syncSection
             readerAppearanceSection
         }
@@ -312,6 +313,16 @@ struct SettingsView: View {
             } footer: {
                 Text("Changes rebuild the reading script for the active paper while preserving your current section.")
             }
+        }
+    }
+
+    private var topicsSection: some View {
+        Section {
+            TopicResortButton(libraryStore: libraryStore)
+        } header: {
+            Text("Topics")
+        } footer: {
+            Text("Topics are assigned on this device with Apple Intelligence. Edit a paper's topics from its context menu; your edits are kept when topics are re-sorted.")
         }
     }
 

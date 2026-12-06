@@ -99,6 +99,8 @@ struct LibrarySidebarView: View {
                 }
             }
 
+            TopicSidebarSection(libraryStore: libraryStore) { SidebarDestination.topic($0) }
+
             Section("Notes & Markup") {
                 NavigationLink(value: SidebarDestination.highlightsAndNotes) {
                     Label(
@@ -110,6 +112,7 @@ struct LibrarySidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom) { TopicProgressPill(service: libraryStore.topicService) }
         .navigationTitle("PaperVoice")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -164,7 +167,7 @@ struct LibrarySidebarView: View {
             libraryStore.papers.filter { libraryStore.progressFraction(for: $0) >= 0.98 }.count
         case .collection(let id):
             libraryStore.collections.first(where: { $0.id == id })?.paperIDs.count ?? 0
-        case .highlightsAndNotes:
+        case .highlightsAndNotes, .topic:
             0
         }
     }

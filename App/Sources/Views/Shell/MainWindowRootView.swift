@@ -306,6 +306,15 @@ struct MainWindowRootView: View {
                             selectedPaperID = paper.id
                         }
                     )
+                } else if case .topic(let path) = sidebarSelection {
+                    NavigationStack {
+                        TopicsBrowserView(libraryStore: libraryStore, rootPath: path) { paper in
+                            initialJumpBlockID = nil
+                            autoPlayPaperID = nil
+                            selectedPaperID = paper.id
+                        }
+                    }
+                    .id(path)
                 } else {
                     LibraryView(
                         libraryStore: libraryStore,

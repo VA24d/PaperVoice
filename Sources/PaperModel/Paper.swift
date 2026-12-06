@@ -16,6 +16,9 @@ public struct Paper: Codable, Sendable, Identifiable, Hashable {
     public var coverImagePath: String?
     /// User's choice of shelf; wins over the automatic classification. Older paper.json decodes nil.
     public var shelfOverride: Shelf?
+    /// Library topics (automatic or user-edited). Older paper.json decodes nil. Travels with the paper
+    /// through the sync folder like `shelfOverride`.
+    public var topics: TopicAssignment?
 
     public init(id: UUID = UUID(), title: String, authors: [String] = [], arxivID: String? = nil,
                 source: ImportSource, blocks: [Block] = [], footnotes: [Footnote] = [], importedAt: Date = .now) {

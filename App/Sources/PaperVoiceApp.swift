@@ -23,6 +23,10 @@ struct PaperVoiceApp: App {
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
                     libraryStore.importFromDropFolder()
+            libraryStore.topicService.backfillMissing()
+            #if DEBUG && targetEnvironment(simulator)
+            if UserDefaults.standard.bool(forKey: "resortTopics") { libraryStore.topicService.resortAll() }
+            #endif
                     Task {
                         await syncService.syncIfConfigured(libraryStore: libraryStore)
                     }

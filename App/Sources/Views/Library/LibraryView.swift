@@ -40,6 +40,8 @@ struct LibraryView: View {
     @State private var showingAddFromLink = false
     @State private var addFromLinkText = ""
     @State private var similarFor: Paper?
+    @State private var topicTarget: Paper?
+    @State private var showingTopics = false
     private let linkImportService = LinkImportService.shared
     @State private var showingSettings = false
     @State private var showingNewCollectionAlert = false
@@ -236,6 +238,10 @@ struct LibraryView: View {
             .refreshable {
                 await syncService.syncIfConfigured(libraryStore: libraryStore)
             }
+
+            if !isEmbeddedInSplitView {
+                TopicProgressPill(service: libraryStore.topicService)
+            }
         }
         .overlay {
             if isFileDropTargeted {
@@ -302,6 +308,12 @@ struct LibraryView: View {
 
                 if !isEmbeddedInSplitView {
                     Button {
+                        showingTopics = true
+                    } label: {
+                        Label("Topics", systemImage: "square.stack.3d.up")
+                    }
+
+                    Button {
                         showingAllHighlights = true
                     } label: {
                         Label("Highlights & Notes", systemImage: "highlighter")
@@ -328,6 +340,25 @@ struct LibraryView: View {
             try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled else { return }
             _ = await annotationStore.searchLibrary(query: trimmedSearchQuery, papers: libraryStore.papers)
+        }
+        .sheet(isPresented: $showingTopics) {
+            NavigationStack {
+                TopicsBrowserView(libraryStore: libraryStore) { paper in
+                    showingTopics = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        openPaper(paper, autoPlay: false)
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { showingTopics = false }
+                    }
+                }
+            }
+        }
+        .sheet(item: $topicTarget) { paper in
+            TopicEditorSheet(libraryStore: libraryStore, paper: paper)
         }
         .sheet(isPresented: $showingAllHighlights) {
             NavigationStack {
@@ -871,6 +902,10 @@ struct LibraryView: View {
             collectionTargetPaper = paper
         }
 
+        Button("Edit Topics…", systemImage: "square.stack.3d.up") {
+            topicTarget = paper
+        }
+
         Button("Similar Papers", systemImage: "sparkles.rectangle.stack") {
             similarFor = paper
         }
@@ -1128,6 +1163,10 @@ private struct PaperRowView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                }
+
+                if paper.topics != nil {
+                    TopicChipsView(topics: paper.topics, limit: 2)
                 }
 
                 if dynamicTypeSize.isAccessibilitySize {

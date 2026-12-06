@@ -39,6 +39,9 @@ final class LibraryStore {
 
     var onLibraryMutated: (@MainActor () -> Void)?
 
+    /// Files imported papers under topics, in the background. See `TopicService`.
+    @ObservationIgnored let topicService = TopicService()
+
     let papersRootURL: URL
 
     private enum ImportJobKind {
@@ -70,6 +73,7 @@ final class LibraryStore {
         }
         try? FileManager.default.createDirectory(at: self.papersRootURL, withIntermediateDirectories: true)
         loadLibrary()
+        topicService.attach(to: self)
     }
 
     var libraryMetadataURL: URL {
@@ -261,6 +265,7 @@ final class LibraryStore {
                 do {
                     let paper = try await importPaperVoicePackage(fromStagedURL: job.stagedURL)
                     updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
+                    topicService.paperImported(paper.id)
                     anySucceeded = true
                 } catch {
                     updateQueueItem(job.queueItemID, status: .failed(Self.importErrorMessage(error)))
@@ -273,6 +278,7 @@ final class LibraryStore {
                         queueItemID: job.queueItemID
                     )
                     updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
+                    topicService.paperImported(paper.id)
                     anySucceeded = true
                 } catch {
                     updateQueueItem(job.queueItemID, status: .failed(Self.importErrorMessage(error)))
@@ -285,6 +291,7 @@ final class LibraryStore {
                         queueItemID: job.queueItemID
                     )
                     updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
+                    topicService.paperImported(paper.id)
                     anySucceeded = true
                 } catch {
                     updateQueueItem(job.queueItemID, status: .failed(Self.importErrorMessage(error)))
@@ -414,6 +421,7 @@ final class LibraryStore {
             papers.insert(importedPaper, at: 0)
             saveMetadata()
             activeImport = nil
+            topicService.paperImported(importedPaper.id)
             onLibraryMutated?()
             return importedPaper
         } catch {
@@ -496,6 +504,7 @@ final class LibraryStore {
             updatedPaper.id = paper.id
             updatedPaper.importedAt = paper.importedAt
             updatedPaper.shelfOverride = paper.shelfOverride
+            updatedPaper.topics = paper.topics
 
             try Self.replaceAssetsAndWritePaper(updatedPaper, from: stagingDir, to: paperDir)
             try? FileManager.default.removeItem(at: stagingDir)
@@ -677,6 +686,62 @@ final class LibraryStore {
             // Non-fatal: the choice still applies for this session.
         }
         saveMetadata()
+    }
+
+    // MARK: - Topics
+
+    /// The topic tree (field, subtopic, ...), biggest branches first, with rolled-up counts.
+    var topicTree: [TopicNode] { TopicIndex.tree(for: papers) }
+
+    /// Items at or below a topic node.
+    func papers(inTopic node: [String]) -> [Paper] {
+        papers.filter { $0.topics?.belongs(to: node) ?? false }
+    }
+
+    /// Stores an automatic result. Never replaces a user edit. Returns false when it was skipped.
+    @discardableResult
+    func applyAutoTopics(_ assignment: TopicAssignment, for paperID: UUID) -> Bool {
+        guard let idx = papers.firstIndex(where: { $0.id == paperID }),
+              papers[idx].topics?.source != .user, assignment.source != .user else { return false }
+        papers[idx].topics = assignment
+        persistTopics(of: [papers[idx]])
+        return true
+    }
+
+    /// Stores the user's choice. An empty list clears the topics, so the next automatic run may fill them.
+    func setUserTopics(_ paths: [[String]], for paperID: UUID) {
+        guard let idx = papers.firstIndex(where: { $0.id == paperID }) else { return }
+        papers[idx].topics = TopicAssignment.make(
+            paths: paths, source: .user, reusing: TopicIndex.existingPaths(in: papers, limit: 200)
+        )
+        persistTopics(of: [papers[idx]])
+        onLibraryMutated?()
+    }
+
+    /// Renames, merges or moves a topic node everywhere: every path at or under `old` is re-rooted at `new`.
+    /// Renaming onto an existing node merges the two. Touched items become user-owned.
+    func replaceTopicNode(_ old: [String], with new: [String]) {
+        guard let target = TopicNormalizer.normalizePath(new) else { return }
+        let reused = TopicNormalizer.reusePath(target, existing: TopicIndex.existingPaths(in: papers, limit: 200))
+        var changed: [Paper] = []
+        for idx in papers.indices {
+            guard let topics = papers[idx].topics, topics.belongs(to: old) else { continue }
+            papers[idx].topics = topics.replacingNode(old, with: reused)
+            changed.append(papers[idx])
+        }
+        persistTopics(of: changed)
+        if !changed.isEmpty { onLibraryMutated?() }
+    }
+
+    /// Writes paper.json off the main thread. The write bumps the file date, so the change syncs like a shelf override.
+    private func persistTopics(of changed: [Paper]) {
+        guard !changed.isEmpty else { return }
+        let jobs = changed.map { ($0, paperDirectory(for: $0.id)) }
+        Task.detached(priority: .utility) {
+            for (paper, dir) in jobs {
+                try? Self.writePaper(paper, to: dir)
+            }
+        }
     }
 
     func saveMetadata() {
