@@ -81,6 +81,7 @@ private struct ScriptAccumulator {
     let tableSummarizer: (any TableSummarizer)?
     let paper: Paper
     let footnotesByID: [String: Footnote]
+    let abbreviations: AbbreviationExpander?
     var emittedFootnoteIDs: Set<String> = []
     var utterances: [Utterance] = []
 
@@ -94,6 +95,7 @@ private struct ScriptAccumulator {
         self.verbalizer = verbalizer
         self.tableSummarizer = tableSummarizer
         self.paper = paper
+        self.abbreviations = settings.expandAbbreviations ? AbbreviationExpander.collect(from: paper) : nil
         var fnMap: [String: Footnote] = [:]
         for fn in paper.footnotes {
             fnMap[fn.id] = fn
@@ -212,7 +214,7 @@ private struct ScriptAccumulator {
     // MARK: - Headings
 
     private mutating func emitHeading(blockID: String, role: BlockRole, level: Int, number: String?, text: String) {
-        let normalizedText = TextNormalizer.normalize(text)
+        let normalizedText = TextNormalizer.normalize(abbreviations?.apply(text) ?? text)
         let cleanNumber = number?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -844,7 +846,7 @@ private struct ScriptAccumulator {
             buffer = cleanCitationArtifacts(buffer)
         }
 
-        let normalized = TextNormalizer.normalize(buffer)
+        let normalized = TextNormalizer.normalize(abbreviations?.apply(buffer) ?? buffer)
         let final = droppedCitation ? cleanCitationArtifacts(normalized) : normalized
 
         // Skip punctuation-only remnants

@@ -630,3 +630,65 @@ struct ListeningFixTests {
         #expect(paper.inReadingOrder().blocks.map(\.id) == ["b0", "b2", "b1", "b3"])
     }
 }
+
+@Suite struct AbbreviationTests {
+    @Test func findsDefinitions() {
+        let defs = Dictionary(uniqueKeysWithValues: AbbreviationExpander.definitions(in:
+            "Vulnerability detection (VD) is core. Large Language Models (LLMs) and chain-of-thought (CoT) "
+            + "help, as does Locality-Sensitive Hashing (LSH). Preference tuning (RLAIF) is not a definition. Recall (R)."))
+        #expect(defs["VD"] == "vulnerability detection")
+        #expect(defs["LLM"] == "large language model")
+        #expect(defs["CoT"] == "chain-of-thought")
+        #expect(defs["LSH"] == "locality-sensitive hashing")
+        #expect(defs["RLAIF"] == nil)
+        #expect(defs["R"] == nil)
+    }
+
+    @Test func expandsLaterUsesAndDropsDefinitionParenthetical() {
+        let x = AbbreviationExpander(definitions: ["VD": "vulnerability detection", "LLM": "large language model",
+                                                   "FPR": "false positive rate", "RQ": "research question"])
+        #expect(x.apply("Vulnerability detection (VD) is core.") == "Vulnerability detection is core.")
+        #expect(x.apply("Large language models (LLMs) do VD; LLMs cut FPRs.")
+                == "Large language models do vulnerability detection; LLMs cut false positive rates.")
+        #expect(x.apply("RQ1: does it work?") == "research question 1: does it work?")
+    }
+
+    @Test func builderSpeaksDefinedAbbreviationsAsWords() async {
+        let paper = Paper(title: "T", source: .arxivHTML, blocks: [
+            Block(id: "b0", kind: .paragraph([.text("Supervised fine-tuning (SFT) is common. We compare SFT with SFT-based CoT.", style: [])])),
+        ])
+        let spoken = await SpeechScriptBuilder(settings: SpeechSettings()).build(paper: paper).map(\.spokenText)
+        #expect(spoken.contains("Supervised fine-tuning is common."))
+        #expect(spoken.contains("We compare supervised fine-tuning with supervised fine-tuning-based CoT."), "\(spoken)")
+        var off = SpeechSettings()
+        off.expandAbbreviations = false
+        let literal = await SpeechScriptBuilder(settings: off).build(paper: paper).map(\.spokenText)
+        #expect(literal.contains("Supervised fine-tuning (S F T) is common."))
+    }
+
+    @Test func slashesAndVersions() {
+        #expect(TextNormalizer.normalize("Java and C/C++ code") == "Java and C and C plus plus code")
+        #expect(TextNormalizer.normalize("GPT-4o and Claude-4-Opus") == "G P T 4 o and Claude 4 Opus")
+        #expect(TextNormalizer.normalize("CWE/CVE links") == "C W E or C V E links")
+        #expect(TextNormalizer.normalize("IEEE Software") == "I triple E Software")
+    }
+}
+
+@Suite struct ReversedAbbreviationTests {
+    @Test func captionStyleDefinitions() {
+        let defs = Dictionary(uniqueKeysWithValues: AbbreviationExpander.definitions(in:
+            "Agents: SR (security researcher), CA (code author), M (moderator), and RB (review board). GPT (see text)."))
+        #expect(defs["SR"] == "security researcher")
+        #expect(defs["CA"] == "code author")
+        #expect(defs["RB"] == "review board")
+        #expect(defs["GPT"] == nil)
+    }
+}
+
+@Suite struct PronunciationSplitTests {
+    @Test func prefixHyphensAndGluedCapitals() {
+        #expect(TextNormalizer.normalize("generic pre-training and re-ranking") == "generic pre training and re ranking")
+        #expect(TextNormalizer.normalize("zero-shot fine-tuning") == "zero-shot fine-tuning")
+        #expect(TextNormalizer.normalize("VulLLM and CodeBERT on macOS") == "Vul L L M and Code bert on mac O S")
+    }
+}

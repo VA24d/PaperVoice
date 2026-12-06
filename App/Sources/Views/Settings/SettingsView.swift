@@ -175,6 +175,7 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Skip Citations", isOn: $engineManager.speechSettings.skipCitations)
+                Toggle("Say Abbreviations as Words", isOn: $engineManager.speechSettings.expandAbbreviations)
                 Toggle("Read Figure Captions", isOn: $engineManager.speechSettings.readFigureCaptions)
                 Toggle("Read Footnotes", isOn: $engineManager.speechSettings.readFootnotes)
                 Toggle("Read Code Blocks", isOn: $engineManager.speechSettings.readCode)

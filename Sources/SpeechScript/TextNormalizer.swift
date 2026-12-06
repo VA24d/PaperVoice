@@ -34,7 +34,7 @@ public enum TextNormalizer {
         "GAN", "BASH", "PERL", "LISP", "RUST", "JAVA", "RUBY", "DART",
         "SWIFT", "BLAS", "NORM", "ADAM", "LORA", "QLORA", "ELMO", "WGAN",
         "DCGAN", "YOLO", "CLIP", "BLIP", "FLAN", "PALM", "BARD", "BART",
-        "QWEN", "SWAG",
+        "QWEN", "SWAG", "SVEN", "APPS", "RAG", "LIME", "SHAP", "SPEC", "NIST",
         // Common 3-5 letter English words that may appear in all-caps headings
         "THE", "AND", "FOR", "WITH", "FROM", "THAT", "THIS", "WORK",
         "PART", "DATA", "CASE", "NOTE", "TRUE", "FALSE", "NULL", "NONE",
@@ -68,6 +68,7 @@ public enum TextNormalizer {
 
     private static let specialTermRules: [(pattern: String, template: String)] = [
         (#"(?<![A-Za-z0-9])C#(?![A-Za-z0-9])"#, "C sharp"),
+        (#"(?<![A-Za-z0-9])IEEE(?![A-Za-z0-9])"#, "I triple E"),
         (#"(?<![A-Za-z0-9])C\+\+(?![A-Za-z0-9])"#, "C plus plus"),
         (#"(?i)(?<![A-Za-z0-9])(macro|micro|weighted)-F[1₁](?![A-Za-z0-9])"#, "$1 F 1"),
         (#"(?<![A-Za-z0-9])F[1₁](?![A-Za-z0-9])"#, "F 1"),
@@ -125,15 +126,31 @@ public enum TextNormalizer {
         rules.append(RegexReplacement(#"(?<=[A-Za-z0-9])_+(?=[A-Za-z0-9])"#, template: " "))
 
         // 1b2. Slashes: "Qwen 2.5 / R2Vul" -> "Qwen 2.5, R2Vul"; "and/or" -> "and or".
+        //       "C/C++" -> "C and C++"; other word/word pairs are alternatives: "CWE/CVE" -> "CWE or CVE".
         rules.append(RegexReplacement(#"\s+/\s+"#, template: ", "))
-        rules.append(RegexReplacement(#"(?<=[A-Za-z])/(?=[A-Za-z])"#, template: " "))
+        rules.append(RegexReplacement(#"(?<![A-Za-z0-9])C/C\+\+"#, template: "C and C++"))
+        rules.append(RegexReplacement(#"(?i)\band/or\b"#, template: "and or"))
+        rules.append(RegexReplacement(#"(?<=[A-Za-z+#])/(?=[A-Za-z])"#, template: " or "))
 
         // 1c. Model names: "Qwen2.5-0.5B" -> "Qwen 2.5, 0.5B" (size suffix expanded by rule 5),
         //     "GPT4" -> "GPT 4". Runs before ranges so the hyphen is not read as "to".
         rules.append(RegexReplacement(#"\b([A-Za-z]{2,})(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?[BMKbmk])\b"#, template: "$1 $2, $3"))
         rules.append(RegexReplacement(#"\b([A-Za-z]{2,})(\d+(?:\.\d+)?)(?=[\s,;:)/-]|$)"#, template: "$1 $2"))
+        // 1c2. Hyphen between a name and a version: "GPT-4o" -> "GPT 4o", "Claude-4-Opus" -> "Claude 4 Opus",
+        //      "4o" -> "4 o" so the o is not swallowed.
+        rules.append(RegexReplacement(#"(?<=[A-Za-z])-(?=\d)"#, template: " "))
+        rules.append(RegexReplacement(#"(?<=\b\d)-(?=[A-Z][a-z])"#, template: " "))
+        rules.append(RegexReplacement(#"\b(\d+)o\b"#, template: "$1 o"))
         // 1d. Names with an inner digit: "R2Vul" -> "R 2 Vul", "Desc2Fix" -> "Desc 2 Fix".
         rules.append(RegexReplacement(#"\b([A-Za-z]+)(\d+)([A-Za-z]{2,})\b"#, template: "$1 $2 $3"))
+
+        // 1e. Prefix hyphens the voice model stumbles on: "pre-training" -> "pre training",
+        //     "re-ranking" -> "re ranking" (Kokoro read them as "portraying" and "ray ranking").
+        rules.append(RegexReplacement(
+            #"(?i)\b(pre|re|co|non|multi|self|anti|semi|sub|inter|intra|post|de|un|cross|meta|bi|tri|mis|over|under)-(?=[a-z])"#,
+            template: "$1 "))
+        // 1f. Capital run glued to a word: "VulLLM" -> "Vul LLM", "CodeBERT" -> "Code BERT", "macOS" -> "mac OS".
+        rules.append(RegexReplacement(#"(?<=[a-z])(?=[A-Z]{2,}s?\b)"#, template: " "))
 
         // 2. Special tech/metric tokens
         for rule in specialTermRules {

@@ -81,6 +81,8 @@ public struct SpeechSettings: Codable, Sendable, Hashable {
     public var readCode = false
     public var tableMode: TableReadingMode = .summary
     public var formulaMode: FormulaReadingMode = .explain
+    /// Say abbreviations the paper defines as words: "VD" is read "vulnerability detection".
+    public var expandAbbreviations = true
     public init() {}
 
     // Tolerant decoding: settings saved by an older build (missing keys) keep their defaults.
@@ -96,6 +98,7 @@ public struct SpeechSettings: Codable, Sendable, Hashable {
         readCode = try c.decodeIfPresent(Bool.self, forKey: .readCode) ?? d.readCode
         tableMode = (try? c.decodeIfPresent(TableReadingMode.self, forKey: .tableMode)) ?? d.tableMode
         formulaMode = (try? c.decodeIfPresent(FormulaReadingMode.self, forKey: .formulaMode)) ?? d.formulaMode
+        expandAbbreviations = try c.decodeIfPresent(Bool.self, forKey: .expandAbbreviations) ?? d.expandAbbreviations
     }
 }
 
