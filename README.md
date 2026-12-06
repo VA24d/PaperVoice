@@ -76,24 +76,18 @@ Listen to [41 seconds of the voice](docs/kokoro-sample-r2vul.m4a) reading a head
 
 ## Installing
 
-* **SideStore or AltStore (no Mac needed).** Add this source, then tap **Get**:
+* **Mac:** [docs/install-mac.md](docs/install-mac.md). Use SideStore or AltStore, or build with Xcode and let the Mac renew the app over Wi-Fi.
+* **Windows:** [docs/install-windows.md](docs/install-windows.md). Use SideStore, AltStore or Sideloadly.
+* **Already have SideStore or AltStore?** Add this source, then tap **Get**:
 
   ```
   https://github.com/VA24d/PaperVoice/releases/latest/download/altstore-source.json
   ```
 
-* **Xcode on a Mac, with a free Apple ID:**
-
-  ```console
-  brew install xcodegen
-  DEVELOPMENT_TEAM=YOURTEAMID make device               # build and install over USB or Wi-Fi
-  DEVELOPMENT_TEAM=YOURTEAMID make auto-deploy-install  # renew the 7-day signature over Wi-Fi
-  ```
-
-* **Requirements:** iOS or iPadOS 26. Formula explanations, table summaries and questions need Apple Intelligence; without it, formulas are read symbol by symbol and tables row by row.
+* **Requirements:** iOS or iPadOS 26 and a free Apple ID. Formula explanations, table summaries and on-device questions need Apple Intelligence; without it, formulas are read symbol by symbol and tables row by row.
 
 > [!NOTE]
-> A free Apple ID signs apps for 7 days. SideStore refreshes the signature on the phone; `make auto-deploy-install` adds a LaunchAgent that renews it, and installs new commits from `main`, whenever the phone is on the same Wi-Fi. [docs/install.md](docs/install.md) has the full steps and troubleshooting.
+> A free Apple ID signs apps for 7 days. SideStore renews the signature on the phone, and AltStore renews it when AltServer runs on the same Wi-Fi. On a Mac, `make auto-deploy-install` adds a LaunchAgent that renews it and installs new commits from `main`. [docs/install.md](docs/install.md) lists the limits and fixes for common errors.
 
 ## Building
 
