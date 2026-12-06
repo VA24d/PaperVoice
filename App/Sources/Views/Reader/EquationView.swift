@@ -15,6 +15,7 @@ struct EquationView: View {
     var onHighlightEquation: ((AnnotationKind?, Bool) -> Void)? = nil
     var onSelectAnnotation: ((Annotation) -> Void)? = nil
     var onRemoveAnnotation: ((Annotation) -> Void)? = nil
+    var onMarkIssue: ((Annotation) -> Void)? = nil
 
     private var primaryAnnotation: Annotation? {
         blockAnnotations.first
@@ -43,7 +44,12 @@ struct EquationView: View {
         .padding(.vertical, 8)
         .background(equationBackground)
         .overlay(alignment: .bottom) {
-            if let primary = primaryAnnotation, primary.kind.isUnderline {
+            if let issue = primaryAnnotation?.issue {
+                Rectangle()
+                    .fill(IssueStyle.tint(resolved: issue.status == .resolved))
+                    .frame(height: issue.status == .resolved ? 1 : 2.5)
+                    .padding(.horizontal, 10)
+            } else if let primary = primaryAnnotation, primary.kind.isUnderline {
                 Rectangle()
                     .fill(primary.kind.color.underlineColor(for: theme))
                     .frame(height: 2.5)
@@ -57,6 +63,14 @@ struct EquationView: View {
                         onSelectAnnotation?(primary)
                     } label: {
                         Label("Edit Highlight & Note", systemImage: "square.and.pencil")
+                    }
+
+                    if let onMarkIssue, !primary.isIssue {
+                        Button {
+                            onMarkIssue(primary)
+                        } label: {
+                            Label("Mark as Issue", systemImage: "exclamationmark.bubble")
+                        }
                     }
 
                     if let onRemoveAnnotation {
@@ -89,6 +103,18 @@ struct EquationView: View {
                     } label: {
                         Label("Add Note", systemImage: "square.and.pencil")
                     }
+
+                    Button {
+                        onHighlightEquation(.issue, false)
+                    } label: {
+                        Label("Mark as Issue", systemImage: "exclamationmark.bubble")
+                    }
+
+                    Button {
+                        onHighlightEquation(.issue, true)
+                    } label: {
+                        Label("Mark as Issue with Note…", systemImage: "exclamationmark.bubble.fill")
+                    }
                 }
             }
 
@@ -113,6 +139,9 @@ struct EquationView: View {
             if isSearchMatch {
                 return theme.searchMatchColor
             }
+            if let primary = primaryAnnotation, let issue = primary.issue {
+                return issue.status == .resolved ? theme.secondaryBackgroundColor.opacity(0.45) : IssueStyle.color.opacity(0.14)
+            }
             if let primary = primaryAnnotation, !primary.kind.isUnderline {
                 return primary.kind.color.highlightFill(for: theme)
             }
@@ -122,6 +151,9 @@ struct EquationView: View {
         let borderColor: Color = {
             if isCurrentSearchMatch { return theme.searchCurrentMatchColor }
             if isSearchMatch { return theme.searchMatchColor }
+            if let primary = primaryAnnotation, let issue = primary.issue {
+                return IssueStyle.tint(resolved: issue.status == .resolved).opacity(0.55)
+            }
             if let primary = primaryAnnotation {
                 return primary.kind.color.swatchColor.opacity(0.55)
             }

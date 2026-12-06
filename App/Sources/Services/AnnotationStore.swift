@@ -139,7 +139,8 @@ final class AnnotationStore {
         kind: AnnotationKind? = nil,
         note: String? = nil,
         drawingData: Data? = nil,
-        tags: [String] = []
+        tags: [String] = [],
+        issue: IssueInfo? = nil
     ) -> Annotation {
         let resolvedKind = kind ?? currentKind
         let now = Date.now
@@ -150,6 +151,7 @@ final class AnnotationStore {
             note: note,
             drawingData: drawingData,
             tags: tags,
+            issue: issue,
             createdAt: now,
             updatedAt: now
         )
@@ -197,6 +199,67 @@ final class AnnotationStore {
         save(doc, paper: paper)
     }
 
+    // MARK: - Issues
+
+    /// Creates an open issue on `anchor`, or flags the annotation already on exactly that anchor.
+    @discardableResult
+    func addIssue(for paper: Paper, anchor: AnnotationAnchor) -> Annotation {
+        if let existing = annotations(for: paper.id).first(where: {
+            $0.anchor.start == anchor.start && $0.anchor.end == anchor.end
+        }) {
+            return markAsIssue(existing, paper: paper)
+        }
+        return addAnnotation(for: paper, anchor: anchor, kind: .issue, issue: IssueInfo())
+    }
+
+    /// Flags an existing annotation as an open issue (keeps its note, colour and tags).
+    @discardableResult
+    func markAsIssue(_ annotation: Annotation, paper: Paper) -> Annotation {
+        var updated = annotation
+        if updated.issue == nil { updated.issue = IssueInfo() }
+        upsert(updated, paper: paper)
+        return updated
+    }
+
+    /// Turns an issue back into a plain annotation.
+    func clearIssue(id: UUID, paper: Paper) {
+        mutate(id: id, paper: paper) { $0.issue = nil }
+    }
+
+    func setIssueStatus(id: UUID, status: IssueStatus, paper: Paper) {
+        mutate(id: id, paper: paper) { item in
+            guard item.issue != nil else { return }
+            item.issue = IssueInfo(status: status, resolvedAt: status == .resolved ? .now : nil)
+        }
+    }
+
+    /// Open issues in a paper, in reading order, for "Next Issue".
+    func openIssues(for paper: Paper) -> [Annotation] {
+        let ordered = paper.inReadingOrder()
+        let index = Dictionary(uniqueKeysWithValues: ordered.blocks.enumerated().map { ($1.id, $0) })
+        return annotations(for: paper.id)
+            .filter(\.isOpenIssue)
+            .sorted { l, r in
+                let li = index[l.anchor.start.blockID] ?? Int.max
+                let ri = index[r.anchor.start.blockID] ?? Int.max
+                if li != ri { return li < ri }
+                if l.anchor.start.position.inline != r.anchor.start.position.inline {
+                    return l.anchor.start.position.inline < r.anchor.start.position.inline
+                }
+                return l.anchor.start.position.offset < r.anchor.start.position.offset
+            }
+    }
+
+    private func mutate(id: UUID, paper: Paper, _ change: (inout Annotation) -> Void) {
+        var doc = documentsByPaperID[paper.id]
+            ?? AnnotationStorage.loadOrCreate(paperID: paper.id, in: paperDirectory(for: paper.id))
+        guard let idx = doc.annotations.firstIndex(where: { $0.id == id }) else { return }
+        change(&doc.annotations[idx])
+        doc.annotations[idx].updatedAt = .now
+        documentsByPaperID[paper.id] = doc
+        save(doc, paper: paper)
+    }
+
     func reloadFromDisk(paperID: UUID) {
         let dir = paperDirectory(for: paperID)
         documentsByPaperID[paperID] = AnnotationStorage.loadOrCreate(paperID: paperID, in: dir)
@@ -215,6 +278,14 @@ final class AnnotationStore {
     }
 
     // MARK: - Export
+
+    func issuesChecklist(for paper: Paper, includeResolved: Bool = true) -> String {
+        MarkdownExporter.issuesChecklist(
+            paper: paper,
+            annotations: loadAnnotations(for: paper),
+            includeResolved: includeResolved
+        )
+    }
 
     func markdownExport(for paper: Paper) -> String {
         let items = loadAnnotations(for: paper)

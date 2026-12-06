@@ -48,6 +48,32 @@ public enum AnnotationKind: Codable, Sendable, Hashable {
     }
 }
 
+/// Open/resolved state for an annotation the author flagged as something to fix in the draft.
+public enum IssueStatus: String, Codable, Sendable, Hashable, CaseIterable {
+    case open
+    case resolved
+}
+
+/// Marks an annotation as an issue to fix. Stored beside the normal `kind` so older app versions,
+/// which ignore this field, still show the annotation as a plain underline.
+public struct IssueInfo: Codable, Sendable, Hashable {
+    public var status: IssueStatus
+    public var resolvedAt: Date?
+
+    public init(status: IssueStatus = .open, resolvedAt: Date? = nil) {
+        self.status = status
+        self.resolvedAt = resolvedAt
+    }
+
+    public var isOpen: Bool { status == .open }
+}
+
+extension AnnotationKind {
+    /// Kind that issues are stored with (a pink underline), so older app versions show a sensible mark.
+    /// The reader draws issues in red from `Annotation.issue`, not from this kind.
+    public static var issue: AnnotationKind { .underline(.pink) }
+}
+
 /// A highlight, underline, text note, or PencilKit sketch attached to a `Paper` location.
 public struct Annotation: Codable, Sendable, Identifiable, Hashable {
     public var id: UUID
@@ -58,6 +84,8 @@ public struct Annotation: Codable, Sendable, Identifiable, Hashable {
     /// Serialized `PKDrawing.dataRepresentation()` bytes.
     public var drawingData: Data?
     public var tags: [String]
+    /// Non-nil when the author flagged this as an issue to fix in the draft.
+    public var issue: IssueInfo?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -69,6 +97,7 @@ public struct Annotation: Codable, Sendable, Identifiable, Hashable {
         note: String? = nil,
         drawingData: Data? = nil,
         tags: [String] = [],
+        issue: IssueInfo? = nil,
         createdAt: Date = .now,
         updatedAt: Date = .now
     ) {
@@ -79,9 +108,14 @@ public struct Annotation: Codable, Sendable, Identifiable, Hashable {
         self.note = note
         self.drawingData = drawingData
         self.tags = tags
+        self.issue = issue
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+
+    public var isIssue: Bool { issue != nil }
+    public var isOpenIssue: Bool { issue?.isOpen == true }
+    public var isResolvedIssue: Bool { issue?.status == .resolved }
 
     public var hasNoteContent: Bool {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

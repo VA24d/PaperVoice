@@ -6,7 +6,16 @@ import UIKit
 struct TextHighlightSpan: Identifiable, Equatable {
     enum Source: Equatable {
         case annotation(UUID, AnnotationKind)
+        /// An issue the author flagged to fix; drawn red (open) or muted (resolved), never in a highlight colour.
+        case issue(UUID, resolved: Bool)
         case searchMatch(isCurrent: Bool)
+
+        static func forAnnotation(_ annotation: Annotation) -> Source {
+            if let issue = annotation.issue {
+                return .issue(annotation.id, resolved: issue.status == .resolved)
+            }
+            return .annotation(annotation.id, annotation.kind)
+        }
     }
 
     let id: String
@@ -384,6 +393,8 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
                         return isCurrent ? theme.uiSearchCurrentMatchColor : theme.uiSearchMatchColor
                     case .annotation(_, let kind):
                         return kind.color.uiHighlightFill(for: theme)
+                    case .issue(_, let resolved):
+                        return resolved ? nil : IssueStyle.uiFill
                     }
                 }
                 return nil
@@ -413,6 +424,16 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
 
                 // If underline annotation covers this formula, underline the attachment too.
                 for span in overlappingSpans {
+                    if case .issue(let id, let resolved) = span.source {
+                        attr.addAttributes([
+                            .underlineStyle: IssueStyle.underlineStyle(resolved: resolved),
+                            .underlineColor: IssueStyle.uiColor(resolved: resolved)
+                        ], range: NSRange(location: 0, length: attr.length))
+                        annotationSlices.append(RenderedAnnotationSlice(
+                            annotationID: id,
+                            utf16Range: NSRange(location: utf16Start, length: attr.length)
+                        ))
+                    }
                     if case .annotation(let id, let kind) = span.source {
                         if kind.isUnderline {
                             attr.addAttributes([
@@ -505,6 +526,18 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
                                 value: kind.color.uiHighlightFill(for: theme),
                                 range: nsRange
                             )
+                        }
+                        annotationSlices.append(RenderedAnnotationSlice(
+                            annotationID: id,
+                            utf16Range: NSRange(location: utf16Start + nsRange.location, length: nsRange.length)
+                        ))
+                    case .issue(let id, let resolved):
+                        segmentAttr.addAttributes([
+                            .underlineStyle: IssueStyle.underlineStyle(resolved: resolved),
+                            .underlineColor: IssueStyle.uiColor(resolved: resolved)
+                        ], range: nsRange)
+                        if !resolved {
+                            segmentAttr.addAttribute(.backgroundColor, value: IssueStyle.uiFill, range: nsRange)
                         }
                         annotationSlices.append(RenderedAnnotationSlice(
                             annotationID: id,

@@ -38,6 +38,7 @@ struct BlockView: View {
     /// Opens the colour / note / remove menu for a highlight on a table cell or equation.
     var onShowAnnotationMenu: ((Annotation) -> Void)? = nil
     var onRemoveAnnotation: ((Annotation) -> Void)? = nil
+    var onMarkIssue: ((Annotation) -> Void)? = nil
     var onStartMultiBlockRange: ((Block) -> Void)? = nil
     var onFinishMultiBlockRange: ((Block) -> Void)? = nil
 
@@ -72,6 +73,11 @@ struct BlockView: View {
             }
             return nil
         }
+    }
+
+    private var marginIssueAnnotation: Annotation? {
+        let issues = uniqueBlockAnnotations.filter(\.isIssue)
+        return issues.first(where: \.isOpenIssue) ?? issues.first
     }
 
     private var marginNoteAnnotation: Annotation? {
@@ -156,6 +162,14 @@ struct BlockView: View {
                 Button("Add Note to Block", systemImage: "square.and.pencil") {
                     onHighlightWholeBlock(block, nil, true)
                 }
+                if !wholeBlockAnnotations.contains(where: \.isIssue) {
+                    Button("Mark Block as Issue", systemImage: "exclamationmark.bubble") {
+                        onHighlightWholeBlock(block, .issue, false)
+                    }
+                    Button("Mark Block as Issue with Note…", systemImage: "exclamationmark.bubble.fill") {
+                        onHighlightWholeBlock(block, .issue, true)
+                    }
+                }
             }
 
             if supportsAskAboutThis, let onAskAboutBlock {
@@ -169,8 +183,24 @@ struct BlockView: View {
                 }
             }
         }
+        .overlay(alignment: .topLeading) {
+            if let issue = marginIssueAnnotation {
+                let resolved = issue.isResolvedIssue
+                Button {
+                    (onShowAnnotationMenu ?? onEditAnnotation)?(issue)
+                } label: {
+                    Image(systemName: resolved ? "checkmark.circle.fill" : "exclamationmark.bubble.fill")
+                        .font(.caption)
+                        .foregroundStyle(IssueStyle.tint(resolved: resolved))
+                        .padding(4)
+                }
+                .buttonStyle(.plain)
+                .offset(x: -22, y: 0)
+                .accessibilityLabel(resolved ? "Resolved issue" : "Open issue")
+            }
+        }
         .overlay(alignment: .leading) {
-            if let noteItem = marginNoteAnnotation {
+            if let noteItem = marginNoteAnnotation, !noteItem.isIssue {
                 Button {
                     onEditAnnotation?(noteItem)
                 } label: {
@@ -312,7 +342,8 @@ struct BlockView: View {
                 isCurrentSearchMatch: isCurrentWholeBlockSearchMatch,
                 onHighlightEquation: onHighlightWholeBlock.map { cb in { kind, openNote in cb(block, kind, openNote) } },
                 onSelectAnnotation: onShowAnnotationMenu ?? onEditAnnotation,
-                onRemoveAnnotation: onRemoveAnnotation
+                onRemoveAnnotation: onRemoveAnnotation,
+                onMarkIssue: onMarkIssue
             )
 
         case .table(let table):
@@ -333,6 +364,7 @@ struct BlockView: View {
                 onHighlightTableRegion: onHighlightTableRegion.map { cb in { region, kind, openNote in cb(block.id, region, kind, openNote) } },
                 onSelectAnnotation: onShowAnnotationMenu ?? onEditAnnotation,
                 onRemoveAnnotation: onRemoveAnnotation,
+                onMarkIssue: onMarkIssue,
                 onHighlightCaptionRange: onHighlightTextRange.map { cb in { s, e, kind, openNote in cb(block.id, s, e, kind, openNote) } }
             )
 
@@ -421,7 +453,7 @@ struct BlockView: View {
                         startOffset: sOff,
                         endInline: eInl,
                         endOffset: eOff,
-                        source: .annotation(entry.annotation.id, entry.annotation.kind)
+                        source: .forAnnotation(entry.annotation)
                     ))
                 }
             case .wholeBlock:
@@ -433,7 +465,7 @@ struct BlockView: View {
                         startOffset: 0,
                         endInline: inlines.count - 1,
                         endOffset: inlines.last!.displayText.count,
-                        source: .annotation(entry.annotation.id, entry.annotation.kind)
+                        source: .forAnnotation(entry.annotation)
                     ))
                 } else if case .list(_, let items) = block.kind, let item, items.indices.contains(item), !items[item].isEmpty {
                     spans.append(TextHighlightSpan(
@@ -442,7 +474,7 @@ struct BlockView: View {
                         startOffset: 0,
                         endInline: items[item].count - 1,
                         endOffset: items[item].last!.displayText.count,
-                        source: .annotation(entry.annotation.id, entry.annotation.kind)
+                        source: .forAnnotation(entry.annotation)
                     ))
                 }
             case .tableRegion:

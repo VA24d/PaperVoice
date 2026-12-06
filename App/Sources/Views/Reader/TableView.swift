@@ -20,6 +20,7 @@ struct TableView: View {
     var onHighlightTableRegion: ((TableCellRange, AnnotationKind?, Bool) -> Void)? = nil
     var onSelectAnnotation: ((Annotation) -> Void)? = nil
     var onRemoveAnnotation: ((Annotation) -> Void)? = nil
+    var onMarkIssue: ((Annotation) -> Void)? = nil
     var onHighlightCaptionRange: ((TextPosition, TextPosition, AnnotationKind?, Bool) -> Void)? = nil
 
     @State private var rangeStartCell: (row: Int, col: Int)? = nil
@@ -206,7 +207,12 @@ struct TableView: View {
         .frame(maxWidth: 260, alignment: .leading)
         .background(cellBackground(annotation: cellAnnotation, searchMatch: searchMatch, isRangeAnchor: isRangeAnchor))
         .overlay(alignment: .bottom) {
-            if let cellAnnotation, cellAnnotation.kind.isUnderline {
+            if let cellAnnotation, let issue = cellAnnotation.issue {
+                Rectangle()
+                    .fill(IssueStyle.tint(resolved: issue.status == .resolved))
+                    .frame(height: issue.status == .resolved ? 1 : 2.5)
+                    .padding(.horizontal, 4)
+            } else if let cellAnnotation, cellAnnotation.kind.isUnderline {
                 Rectangle()
                     .fill(cellAnnotation.kind.color.underlineColor(for: theme))
                     .frame(height: 2)
@@ -214,7 +220,12 @@ struct TableView: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            if let cellAnnotation, cellAnnotation.hasNoteContent {
+            if let cellAnnotation, let issue = cellAnnotation.issue {
+                Image(systemName: issue.status == .resolved ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(IssueStyle.tint(resolved: issue.status == .resolved))
+                    .padding(2)
+            } else if let cellAnnotation, cellAnnotation.hasNoteContent {
                 Circle()
                     .fill(cellAnnotation.kind.color.swatchColor)
                     .frame(width: 6, height: 6)
@@ -245,6 +256,14 @@ struct TableView: View {
                         onSelectAnnotation?(existing)
                     } label: {
                         Label("Edit Cell Highlight & Note", systemImage: "square.and.pencil")
+                    }
+
+                    if let onMarkIssue, !existing.isIssue {
+                        Button {
+                            onMarkIssue(existing)
+                        } label: {
+                            Label("Mark as Issue", systemImage: "exclamationmark.bubble")
+                        }
                     }
 
                     if let onRemoveAnnotation {
@@ -293,6 +312,24 @@ struct TableView: View {
                     rangeStartCell = (gridRow, gridCol)
                 } label: {
                     Label("Start Rectangular Cell Selection", systemImage: "selection.pin.in.out")
+                }
+
+                if cellAnnotation?.isIssue != true {
+                    Button {
+                        onHighlightTableRegion?(.singleCell(row: gridRow, column: gridCol), .issue, false)
+                    } label: {
+                        Label("Mark Cell as Issue", systemImage: "exclamationmark.bubble")
+                    }
+                    Button {
+                        onHighlightTableRegion?(.singleCell(row: gridRow, column: gridCol), .issue, true)
+                    } label: {
+                        Label("Mark Cell as Issue with Note…", systemImage: "exclamationmark.bubble.fill")
+                    }
+                    Button {
+                        onHighlightTableRegion?(.row(gridRow, columnCount: columnCount), .issue, false)
+                    } label: {
+                        Label("Mark Row as Issue", systemImage: "exclamationmark.bubble")
+                    }
                 }
 
                 Button {
@@ -372,7 +409,7 @@ struct TableView: View {
                     startOffset: sOff,
                     endInline: eInl,
                     endOffset: eOff,
-                    source: .annotation(entry.annotation.id, entry.annotation.kind)
+                    source: .forAnnotation(entry.annotation)
                 ))
             }
         }
@@ -419,7 +456,7 @@ struct TableView: View {
                     startOffset: sOff,
                     endInline: eInl,
                     endOffset: eOff,
-                    source: .annotation(entry.annotation.id, entry.annotation.kind)
+                    source: .forAnnotation(entry.annotation)
                 ))
             }
         }
@@ -470,6 +507,9 @@ struct TableView: View {
         let fill: Color = {
             if searchMatch.isCurrent { return theme.searchCurrentMatchColor }
             if searchMatch.matched { return theme.searchMatchColor }
+            if let annotation, let issue = annotation.issue {
+                return issue.status == .resolved ? .clear : IssueStyle.color.opacity(0.14)
+            }
             if let annotation, !annotation.kind.isUnderline {
                 return annotation.kind.color.highlightFill(for: theme)
             }

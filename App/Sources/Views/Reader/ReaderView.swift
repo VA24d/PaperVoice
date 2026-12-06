@@ -802,6 +802,21 @@ struct ReaderView: View {
                     isUnderline: target.annotation.kind.isUnderline,
                     showNoteAction: true,
                     showDeleteAction: true,
+                    issueStatus: target.annotation.issue?.status,
+                    onMarkIssue: {
+                        annotationStore.markAsIssue(target.annotation, paper: paper)
+                        existingAnnotationPopover = nil
+                        showToast("Marked as Issue")
+                    },
+                    onSetIssueStatus: { status in
+                        annotationStore.setIssueStatus(id: target.annotation.id, status: status, paper: paper)
+                        existingAnnotationPopover = nil
+                        showToast(status == .resolved ? "Issue Resolved" : "Issue Reopened")
+                    },
+                    onClearIssue: {
+                        annotationStore.clearIssue(id: target.annotation.id, paper: paper)
+                        existingAnnotationPopover = nil
+                    },
                     onSelectKind: { newKind in
                         annotationStore.updateKind(id: target.annotation.id, kind: newKind, paper: paper)
                         existingAnnotationPopover = nil
@@ -1042,31 +1057,31 @@ struct ReaderView: View {
                     let s = BlockTextPosition(blockID: blockID, position: startPos)
                     let e = BlockTextPosition(blockID: blockID, position: endPos)
                     if let anchor = AnnotationAnchor.make(from: s, to: e, in: paper) {
-                        let created = annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
+                        let created = createAnnotation(anchor: anchor, kind: kind)
                         if openNote {
                             noteEditorTarget = NoteEditorTarget(annotation: created)
                         } else {
-                            showToast("Highlighted")
+                            showToast(created.isIssue ? "Marked as Issue" : "Highlighted")
                         }
                     }
                 },
                 onHighlightWholeBlock: { blk, kind, openNote in
                     if let anchor = AnnotationAnchor.makeWholeBlock(blockID: blk.id, in: paper) {
-                        let created = annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
+                        let created = createAnnotation(anchor: anchor, kind: kind)
                         if openNote {
                             noteEditorTarget = NoteEditorTarget(annotation: created)
                         } else {
-                            showToast("Highlighted")
+                            showToast(created.isIssue ? "Marked as Issue" : "Highlighted")
                         }
                     }
                 },
                 onHighlightTableRegion: { blockID, region, kind, openNote in
                     if let anchor = AnnotationAnchor.makeTableRegion(blockID: blockID, region: region, in: paper) {
-                        let created = annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
+                        let created = createAnnotation(anchor: anchor, kind: kind)
                         if openNote {
                             noteEditorTarget = NoteEditorTarget(annotation: created)
                         } else {
-                            showToast("Table Highlighted")
+                            showToast(created.isIssue ? "Marked as Issue" : "Table Highlighted")
                         }
                     }
                 },
@@ -1085,6 +1100,10 @@ struct ReaderView: View {
                 onRemoveAnnotation: { item in
                     annotationStore.deleteAnnotation(id: item.id, paper: paper)
                     showToast("Highlight Removed")
+                },
+                onMarkIssue: { item in
+                    annotationStore.markAsIssue(item, paper: paper)
+                    showToast("Marked as Issue")
                 },
                 onStartMultiBlockRange: { blk in
                     multiBlockStart = blk
@@ -1264,6 +1283,14 @@ struct ReaderView: View {
         showToast("Multi-Block Highlight Added")
     }
 
+    /// Creates an annotation; the `AnnotationKind.issue` marker from the menus creates an open issue instead.
+    private func createAnnotation(anchor: AnnotationAnchor, kind: AnnotationKind?) -> Annotation {
+        if kind == .issue {
+            return annotationStore.addIssue(for: paper, anchor: anchor)
+        }
+        return annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
+    }
+
     private func sentenceActionPopover(target: SentencePopoverTarget) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(target.anchor.textQuote.exact)
@@ -1305,6 +1332,22 @@ struct ReaderView: View {
                 noteEditorTarget = NoteEditorTarget(annotation: created)
             } label: {
                 Label("Add Note", systemImage: "square.and.pencil")
+            }
+
+            Button {
+                annotationStore.addIssue(for: paper, anchor: target.anchor)
+                sentencePopoverTarget = nil
+                showToast("Marked as Issue")
+            } label: {
+                Label("Mark as Issue", systemImage: "exclamationmark.bubble")
+            }
+
+            Button {
+                let created = annotationStore.addIssue(for: paper, anchor: target.anchor)
+                sentencePopoverTarget = nil
+                noteEditorTarget = NoteEditorTarget(annotation: created)
+            } label: {
+                Label("Mark as Issue with Note…", systemImage: "exclamationmark.bubble.fill")
             }
 
             Button {
@@ -1350,7 +1393,7 @@ struct ReaderView: View {
                         startOffset: sOff,
                         endInline: eInl,
                         endOffset: eOff,
-                        source: .annotation(entry.annotation.id, entry.annotation.kind)
+                        source: .forAnnotation(entry.annotation)
                     ))
                 }
             }

@@ -18,6 +18,7 @@ struct NoteEditorSheet: View {
     @State private var noteText: String
     @State private var drawing: PKDrawing
     @State private var tags: [String]
+    @State private var issue: IssueInfo?
     @State private var newTagText: String = ""
     @State private var showSketchPad: Bool
     @State private var pencilOnlyInput: Bool = false
@@ -48,6 +49,7 @@ struct NoteEditorSheet: View {
             self._showSketchPad = State(initialValue: false)
         }
         self._tags = State(initialValue: annotation.tags)
+        self._issue = State(initialValue: annotation.issue)
     }
 
     var body: some View {
@@ -71,6 +73,25 @@ struct NoteEditorSheet: View {
                         }
                         .padding(.vertical, 2)
                     }
+                }
+
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { issue != nil },
+                        set: { issue = $0 ? (issue ?? IssueInfo()) : nil }
+                    )) {
+                        Label("Issue to fix", systemImage: "exclamationmark.bubble")
+                    }
+                    if let issue {
+                        Toggle(isOn: Binding(
+                            get: { issue.status == .resolved },
+                            set: { self.issue = IssueInfo(status: $0 ? .resolved : .open, resolvedAt: $0 ? .now : nil) }
+                        )) {
+                            Label("Resolved", systemImage: "checkmark.circle")
+                        }
+                    }
+                } footer: {
+                    Text("Issues are listed under Issues in Highlights & Notes and can be exported as a checklist.")
                 }
 
                 Section("Style") {
@@ -242,6 +263,7 @@ struct NoteEditorSheet: View {
         updated.note = trimmedNote.isEmpty ? nil : trimmedNote
         updated.drawingData = drawing.bounds.isEmpty ? nil : drawing.dataRepresentation()
         updated.tags = tags
+        updated.issue = issue
         updated.updatedAt = .now
         onSave(updated)
         dismiss()

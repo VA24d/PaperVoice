@@ -9,6 +9,7 @@ enum AnnotationFilterScope: String, CaseIterable, Identifiable {
     case withNotes = "Notes"
     case sketches = "Sketches"
     case underlines = "Underlines"
+    case issues = "Issues"
 
     var id: String { rawValue }
 }
@@ -29,6 +30,19 @@ struct AnnotationsListView: View {
     @State private var filterScope: AnnotationFilterScope = .all
     @State private var editingTarget: EditingItem?
     @State private var copiedConfirmation = false
+    @State private var copiedChecklistConfirmation = false
+    @State private var issueStatusFilter: IssueStatus? = .open
+
+    /// Paper the checklist action applies to: the scoped paper, or the one picked in the library-wide filter.
+    private var checklistPaper: Paper? {
+        scopedPaper ?? selectedPaperFilterID.flatMap { papersByID[$0] }
+    }
+
+    private var openIssueCount: Int {
+        baseAnnotations.filter { pair in
+            pair.annotation.isOpenIssue && (selectedPaperFilterID == nil || pair.paper.id == selectedPaperFilterID)
+        }.count
+    }
 
     private struct EditingItem: Identifiable {
         let id = UUID()
@@ -71,6 +85,9 @@ struct AnnotationsListView: View {
                 if item.drawingData?.isEmpty != false { return false }
             case .underlines:
                 if !item.kind.isUnderline { return false }
+            case .issues:
+                guard let issue = item.issue else { return false }
+                if let issueStatusFilter, issue.status != issueStatusFilter { return false }
             }
 
             if !query.isEmpty {
@@ -88,6 +105,22 @@ struct AnnotationsListView: View {
             return true
         }
         .sorted { $0.annotation.updatedAt > $1.annotation.updatedAt }
+    }
+
+    private var emptyTitle: String {
+        if baseAnnotations.isEmpty { return "No Highlights Yet" }
+        if filterScope == .issues && baseAnnotations.allSatisfy({ !$0.annotation.isIssue }) { return "No Issues" }
+        return "No Matching Annotations"
+    }
+
+    private var emptyDescription: String {
+        if baseAnnotations.isEmpty {
+            return "Tap any sentence, formula, or table cell while reading to highlight it or add a note."
+        }
+        if filterScope == .issues {
+            return "While reading, tap a sentence and choose Mark as Issue to flag something to fix in your draft."
+        }
+        return "Try clearing your search or color filter."
     }
 
     private var markdownToExport: String {
@@ -113,16 +146,38 @@ struct AnnotationsListView: View {
 
             if entries.isEmpty {
                 ContentUnavailableView(
-                    baseAnnotations.isEmpty ? "No Highlights Yet" : "No Matching Annotations",
-                    systemImage: "highlighter",
-                    description: Text(baseAnnotations.isEmpty
-                        ? "Tap any sentence, formula, or table cell while reading to highlight it or add a note."
-                        : "Try clearing your search or color filter.")
+                    emptyTitle,
+                    systemImage: filterScope == .issues ? "exclamationmark.bubble" : "highlighter",
+                    description: Text(emptyDescription)
                 )
             } else {
                 List {
                     ForEach(entries, id: \.annotation.id) { entry in
                         annotationRow(paper: entry.paper, annotation: entry.annotation)
+                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                if let issue = entry.annotation.issue {
+                                    Button {
+                                        annotationStore.setIssueStatus(
+                                            id: entry.annotation.id,
+                                            status: issue.status == .open ? .resolved : .open,
+                                            paper: entry.paper
+                                        )
+                                    } label: {
+                                        Label(
+                                            issue.status == .open ? "Resolve" : "Reopen",
+                                            systemImage: issue.status == .open ? "checkmark.circle" : "arrow.uturn.backward.circle"
+                                        )
+                                    }
+                                    .tint(issue.status == .open ? .green : .orange)
+                                } else {
+                                    Button {
+                                        annotationStore.markAsIssue(entry.annotation, paper: entry.paper)
+                                    } label: {
+                                        Label("Issue", systemImage: "exclamationmark.bubble")
+                                    }
+                                    .tint(.red)
+                                }
+                            }
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
                                     annotationStore.deleteAnnotation(id: entry.annotation.id, paper: entry.paper)
@@ -153,6 +208,14 @@ struct AnnotationsListView: View {
         .searchable(text: $searchQuery, prompt: "Search highlights, notes, tags")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let checklistPaper, annotationStore.annotations(for: checklistPaper.id).contains(where: \.isIssue) {
+                    Button {
+                        UIPasteboard.general.string = annotationStore.issuesChecklist(for: checklistPaper)
+                        copiedChecklistConfirmation = true
+                    } label: {
+                        Label("Copy Issues as Checklist", systemImage: "checklist")
+                    }
+                }
                 if !filteredEntries.isEmpty {
                     Menu {
                         ShareLink(
@@ -180,6 +243,11 @@ struct AnnotationsListView: View {
         } message: {
             Text("Highlights and notes copied to clipboard as Markdown.")
         }
+        .alert("Copied Issues", isPresented: $copiedChecklistConfirmation) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Issues copied to clipboard as a Markdown checklist.")
+        }
         .sheet(item: $editingTarget) { item in
             NoteEditorSheet(
                 excerpt: item.annotation.anchor.textQuote.exact,
@@ -204,7 +272,7 @@ struct AnnotationsListView: View {
                         Button {
                             filterScope = scope
                         } label: {
-                            Text(scope.rawValue)
+                            Text(scope == .issues && openIssueCount > 0 ? "Issues \(openIssueCount)" : scope.rawValue)
                                 .font(.caption.weight(.medium))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
@@ -255,6 +323,16 @@ struct AnnotationsListView: View {
                 .padding(.vertical, 6)
             }
 
+            if filterScope == .issues {
+                Picker("Issue status", selection: $issueStatusFilter) {
+                    Text("Open").tag(Optional(IssueStatus.open))
+                    Text("Resolved").tag(Optional(IssueStatus.resolved))
+                    Text("All").tag(Optional<IssueStatus>.none)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+            }
+
             if scopedPaper == nil && papers.count > 1 {
                 HStack {
                     Picker("Paper", selection: $selectedPaperFilterID) {
@@ -281,9 +359,17 @@ struct AnnotationsListView: View {
             onJumpToAnnotation(paper, annotation)
         } label: {
             HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(annotation.kind.color.swatchColor)
-                    .frame(width: 4)
+                if let issue = annotation.issue {
+                    Image(systemName: issue.status == .resolved ? "checkmark.circle.fill" : "exclamationmark.bubble.fill")
+                        .foregroundStyle(IssueStyle.tint(resolved: issue.status == .resolved))
+                        .frame(width: 18)
+                        .padding(.top, 2)
+                        .accessibilityLabel(issue.status == .resolved ? "Resolved issue" : "Open issue")
+                } else {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(annotation.kind.color.swatchColor)
+                        .frame(width: 4)
+                }
 
                 VStack(alignment: .leading, spacing: 6) {
                     if scopedPaper == nil {
@@ -326,8 +412,10 @@ struct AnnotationsListView: View {
 
                     HStack(spacing: 8) {
                         Label(
-                            annotation.kind.isUnderline ? "Underline" : "Highlight",
-                            systemImage: annotation.kind.isUnderline ? "underline" : "highlighter"
+                            annotation.issue.map { $0.status == .resolved ? "Resolved" : "Issue" }
+                                ?? (annotation.kind.isUnderline ? "Underline" : "Highlight"),
+                            systemImage: annotation.issue.map { $0.status == .resolved ? "checkmark" : "exclamationmark.bubble" }
+                                ?? (annotation.kind.isUnderline ? "underline" : "highlighter")
                         )
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -348,10 +436,32 @@ struct AnnotationsListView: View {
                 }
             }
             .padding(.vertical, 4)
+            .opacity(annotation.isResolvedIssue ? 0.55 : 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
+            if let issue = annotation.issue {
+                Button {
+                    annotationStore.setIssueStatus(
+                        id: annotation.id,
+                        status: issue.status == .open ? .resolved : .open,
+                        paper: paper
+                    )
+                } label: {
+                    Label(
+                        issue.status == .open ? "Resolve Issue" : "Reopen Issue",
+                        systemImage: issue.status == .open ? "checkmark.circle" : "arrow.uturn.backward.circle"
+                    )
+                }
+            } else {
+                Button {
+                    annotationStore.markAsIssue(annotation, paper: paper)
+                } label: {
+                    Label("Mark as Issue", systemImage: "exclamationmark.bubble")
+                }
+            }
+
             Button {
                 onJumpToAnnotation(paper, annotation)
             } label: {

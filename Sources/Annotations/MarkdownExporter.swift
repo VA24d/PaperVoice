@@ -5,7 +5,9 @@ import PaperModel
 /// `$LaTeX$` formulas, and readable table cell text.
 public enum MarkdownExporter {
 
-    public static func export(paper: Paper, annotations: [Annotation]) -> String {
+    public static func export(paper: Paper, annotations allAnnotations: [Annotation]) -> String {
+        let issues = allAnnotations.filter(\.isIssue)
+        let annotations = allAnnotations.filter { !$0.isIssue }
         let ordered = paper.inReadingOrder()
         let blockIndexByID = Dictionary(uniqueKeysWithValues: ordered.blocks.enumerated().map { ($1.id, $0) })
 
@@ -51,9 +53,16 @@ public enum MarkdownExporter {
         }
         lines.append("")
 
+        if !issues.isEmpty {
+            lines.append("## Issues to Fix")
+            lines.append("")
+            lines.append(contentsOf: issueChecklistLines(paper: paper, issues: issues))
+            lines.append("")
+        }
+
         if sorted.isEmpty {
-            lines.append("_No highlights or notes._")
-            return lines.joined(separator: "\n")
+            if issues.isEmpty { lines.append("_No highlights or notes._") }
+            return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
         }
 
         var lastSection: String?
@@ -99,6 +108,76 @@ public enum MarkdownExporter {
         }
 
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+    }
+
+    // MARK: - Issues Checklist
+
+    /// Issues in reading order as a Markdown checklist: `- [ ] §3.2, p. 5: “excerpt…” — note`.
+    /// Resolved issues are `- [x]`; pass `includeResolved: false` to list only open ones.
+    public static func issuesChecklist(
+        paper: Paper,
+        annotations: [Annotation],
+        includeResolved: Bool = true
+    ) -> String {
+        let issues = annotations.filter { $0.isIssue && (includeResolved || $0.isOpenIssue) }
+        return issueChecklistLines(paper: paper, issues: issues).joined(separator: "\n")
+    }
+
+    private static func issueChecklistLines(paper: Paper, issues: [Annotation]) -> [String] {
+        let ordered = paper.inReadingOrder()
+        let blockIndexByID = Dictionary(uniqueKeysWithValues: ordered.blocks.enumerated().map { ($1.id, $0) })
+
+        var sectionLabelByBlockIndex: [Int: String] = [:]
+        var current: String?
+        for (idx, block) in ordered.blocks.enumerated() {
+            if case .heading(_, let number, let text) = block.kind {
+                if let number, !number.isEmpty {
+                    current = "§\(number)"
+                } else if !text.isEmpty {
+                    current = text
+                }
+            }
+            sectionLabelByBlockIndex[idx] = current
+        }
+
+        func order(_ a: Annotation) -> (Int, Int, Int, Int, Int) {
+            let start = a.anchor.start
+            return (
+                blockIndexByID[start.blockID] ?? Int.max,
+                start.position.item ?? -1,
+                start.position.row ?? -1,
+                start.position.inline,
+                start.position.offset
+            )
+        }
+        let sorted = issues.sorted { lhs, rhs in
+            let l = order(lhs), r = order(rhs)
+            if l != r { return l < r }
+            return lhs.createdAt < rhs.createdAt
+        }
+
+        return sorted.map { annotation in
+            let blockIdx = blockIndexByID[annotation.anchor.start.blockID]
+            var place: [String] = []
+            if let label = blockIdx.flatMap({ sectionLabelByBlockIndex[$0] }) ?? annotation.anchor.sectionHint {
+                place.append(label)
+            }
+            if let blockIdx, let page = ordered.blocks[blockIdx].pageIndex {
+                place.append("p. \(page + 1)")
+            }
+            var line = annotation.isResolvedIssue ? "- [x] " : "- [ ] "
+            if !place.isEmpty { line += place.joined(separator: ", ") + ": " }
+            var excerpt = annotation.anchor.textQuote.exact
+                .components(separatedBy: .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            if excerpt.count > 140 { excerpt = String(excerpt.prefix(140)).trimmingCharacters(in: .whitespaces) + "…" }
+            line += "“\(excerpt)”"
+            if let note = annotation.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                line += " — " + note.components(separatedBy: .newlines).joined(separator: " ")
+            }
+            return line
+        }
     }
 
     // MARK: - Excerpt Rendering ($LaTeX$ + Table Text)

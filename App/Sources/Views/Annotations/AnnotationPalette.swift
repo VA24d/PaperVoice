@@ -55,12 +55,39 @@ extension AnnotationColor {
     }
 }
 
+/// Look of issues the author flagged to fix. Red is not in `AnnotationColor`, so an issue never
+/// reads as a highlight; open issues get a double underline and a faint red wash, resolved ones fall back
+/// to a thin grey line. System red adapts to every reader theme.
+enum IssueStyle {
+    static let color = Color.red
+    static let uiFill = UIColor.systemRed.withAlphaComponent(0.14)
+
+    static func uiColor(resolved: Bool) -> UIColor {
+        resolved ? .systemGray : .systemRed
+    }
+
+    static func underlineStyle(resolved: Bool) -> Int {
+        resolved
+            ? NSUnderlineStyle.single.rawValue
+            : NSUnderlineStyle.thick.union(.patternDash).rawValue
+    }
+
+    static func tint(resolved: Bool) -> Color {
+        resolved ? .secondary : .red
+    }
+}
+
 /// Compact popover / inline palette for picking a highlight or underline color and adding notes.
 struct HighlightColorMenu: View {
     let selectedColor: AnnotationColor
     let isUnderline: Bool
     var showNoteAction: Bool = true
     var showDeleteAction: Bool = false
+    /// Non-nil when the annotation is an issue; the menu then shows Resolve / Reopen instead of Mark as Issue.
+    var issueStatus: IssueStatus? = nil
+    var onMarkIssue: (() -> Void)? = nil
+    var onSetIssueStatus: ((IssueStatus) -> Void)? = nil
+    var onClearIssue: (() -> Void)? = nil
     let onSelectKind: (AnnotationKind) -> Void
     var onAddNote: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
@@ -89,6 +116,36 @@ struct HighlightColorMenu: View {
             }
 
             Divider()
+
+            if let issueStatus {
+                HStack(spacing: 14) {
+                    if let onSetIssueStatus {
+                        Button {
+                            onSetIssueStatus(issueStatus == .open ? .resolved : .open)
+                        } label: {
+                            Label(
+                                issueStatus == .open ? "Resolve Issue" : "Reopen Issue",
+                                systemImage: issueStatus == .open ? "checkmark.circle" : "arrow.uturn.backward.circle"
+                            )
+                            .font(.subheadline.weight(.medium))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    if let onClearIssue {
+                        Button(action: onClearIssue) {
+                            Label("Not an Issue", systemImage: "xmark.bubble")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            } else if let onMarkIssue {
+                Button(action: onMarkIssue) {
+                    Label("Mark as Issue", systemImage: "exclamationmark.bubble")
+                        .font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(.borderless)
+            }
 
             HStack(spacing: 14) {
                 Button {
