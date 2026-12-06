@@ -1,0 +1,19 @@
+PaperVoice
+Copyright 2026 Vijay A
+https://github.com/VA24d/PaperVoice
+
+Licensed under the Apache License, Version 2.0, with the No AI Training
+Condition. See LICENSE.
+
+Attribution: any redistribution or Derivative Work must keep this NOTICE file
+and credit "PaperVoice by Vijay A" with a link to the repository above, in its
+documentation and, for apps, in an About or Acknowledgements screen.
+
+This product includes third-party software under its own license:
+
+  FluidAudio   https://github.com/FluidInference/FluidAudio   Apache-2.0
+  SwiftSoup    https://github.com/scinfu/SwiftSoup            MIT
+  SwiftMath    https://github.com/mgriebling/SwiftMath        MIT
+
+Speech models (such as Kokoro-82M) are downloaded on first use and are
+covered by their own licenses.
