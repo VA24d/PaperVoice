@@ -70,7 +70,7 @@ struct SettingsView: View {
             }
             Button("Not Now", role: .cancel) {}
         } message: { choice in
-            Text("Until it is downloaded, playback uses the Apple voice. \(engineManager.engineStatusLine(choice)).")
+            Text("Until it is downloaded, playback uses the Apple voice. \(engineManager.engineStatusLine(choice)).\(choice == .pocket ? " Pocket TTS is by Kyutai and licensed CC BY 4.0." : "")")
         }
     }
 
@@ -122,7 +122,7 @@ struct SettingsView: View {
         } header: {
             Text("Voice & Playback")
         } footer: {
-            Text("Neural voices run on-device after their model is downloaded. Apple System voices are always available as a fallback.")
+            Text("Neural voices run on-device after their model is downloaded, and nothing is downloaded until you choose one. Apple System voices are always available as a fallback.\n\nKokoro-82M by hexgrad (Apache-2.0). Pocket TTS by Kyutai (CC BY 4.0), converted to Core ML by FluidInference. Don't use either to imitate a real person's voice without their consent.")
         }
 
         Section {

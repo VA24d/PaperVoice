@@ -16,8 +16,16 @@ This product includes third-party software under its own license:
   SwiftMath    https://github.com/mgriebling/SwiftMath        MIT
   Misaki       https://github.com/hexgrad/misaki              Apache-2.0
 
-Speech models (such as Kokoro-82M) are downloaded on first use and are
-covered by their own licenses.
+Speech models are not included in this repository or the app. They are
+downloaded only when the user picks that voice, and are covered by their own
+licenses:
+
+  Kokoro-82M   https://huggingface.co/hexgrad/Kokoro-82M      Apache-2.0
+  Pocket TTS   https://huggingface.co/kyutai/pocket-tts       CC BY 4.0, by Kyutai
+               (Core ML conversion: https://huggingface.co/FluidInference/pocket-tts-coreml)
+
+Kyutai's terms prohibit using Pocket TTS for voice impersonation or cloning
+without explicit and lawful consent.
 
 The suffix rules and part-of-speech pronunciations in Sources/NeuralTTS are derived
 from Misaki (misaki/en.py and misaki/data/us_gold.json),
