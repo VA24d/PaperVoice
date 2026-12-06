@@ -1,5 +1,7 @@
 # PaperVoice
 
+<img src="App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="88" align="right" alt="PaperVoice app icon">
+
 An iPhone and iPad app that turns scientific-paper PDFs into a reflowed reading view and reads them aloud with an on-device neural voice (Kokoro-82M).
 
 Listen to [docs/kokoro-sample-r2vul.m4a](docs/kokoro-sample-r2vul.m4a) for 41 seconds of the voice reading a heading, a sentence, Equation 2 and a table row from the R2Vul paper.
