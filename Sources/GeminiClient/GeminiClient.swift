@@ -19,7 +19,7 @@ public struct GeminiClient: Sendable {
         var token: String?
         for _ in 0..<5 {
             let req = builder.listModelsRequest(apiKey: apiKey, pageToken: token)
-            let (data, response) = try await perform { try await session.data(for: req) }
+            let (data, response) = try await dataRetrying(req)
             try Self.check(response: response, body: data)
             let page: (models: [GeminiModelInfo], nextPageToken: String?)
             do { page = try GeminiModelCatalog.parse(data) } catch { throw GeminiError.malformed("model list") }
@@ -45,7 +45,13 @@ public struct GeminiClient: Sendable {
                         apiKey: apiKey, modelID: modelID, instructions: instructions,
                         contents: contents, webSearch: webSearch
                     )
-                    let (bytes, response) = try await perform { try await session.bytes(for: req) }
+                    var attempt = 0
+                    var (bytes, response) = try await perform { try await session.bytes(for: req) }
+                    while let http = response as? HTTPURLResponse, Self.isRetryable(http.statusCode), attempt < Self.maxRetries {
+                        attempt += 1
+                        try await Task.sleep(for: Self.backoff(attempt))
+                        (bytes, response) = try await perform { try await session.bytes(for: req) }
+                    }
                     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                         var body = Data()
                         for try await b in bytes { body.append(b); if body.count > 8_192 { break } }
@@ -82,10 +88,36 @@ public struct GeminiClient: Sendable {
     public func generateJSON(modelID: String, instructions: String, prompt: String, schema: [String: Any]? = nil) async throws -> String {
         guard !apiKey.isEmpty else { throw GeminiError.missingKey }
         let req = try builder.jsonRequest(apiKey: apiKey, modelID: modelID, instructions: instructions, prompt: prompt, schema: schema)
-        let (data, response) = try await perform { try await session.data(for: req) }
+        let (data, response) = try await dataRetrying(req)
         try Self.check(response: response, body: data)
         guard let text = GeminiRequestBuilder.answerText(fromGenerateContent: data) else { throw GeminiError.emptyResponse }
         return text
+    }
+
+    /// Gemini often answers 503 ("model overloaded") or 429 for a few seconds at a time.
+    /// Those, and 500/502/504, are retried up to three times with growing, jittered waits.
+    static let maxRetries = 3
+
+    static func isRetryable(_ status: Int) -> Bool {
+        [429, 500, 502, 503, 504].contains(status)
+    }
+
+    static func backoff(_ attempt: Int) -> Duration {
+        let base = 1.0 * pow(2.0, Double(attempt - 1))
+        return .milliseconds(Int((base + Double.random(in: 0...0.5)) * 1000))
+    }
+
+    private func dataRetrying(_ req: URLRequest) async throws -> (Data, URLResponse) {
+        var attempt = 0
+        while true {
+            let (data, response) = try await perform { try await session.data(for: req) }
+            if let http = response as? HTTPURLResponse, Self.isRetryable(http.statusCode), attempt < Self.maxRetries {
+                attempt += 1
+                try await Task.sleep(for: Self.backoff(attempt))
+                continue
+            }
+            return (data, response)
+        }
     }
 
     private func perform<T>(_ op: () async throws -> T) async throws -> T {
