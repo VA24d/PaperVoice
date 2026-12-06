@@ -469,12 +469,15 @@ final class PaperQAService {
                 return true
             }
         }
+        // LanguageModelError ships with the iOS 27 SDK (Xcode 27, Swift 6.4); CI builds with Xcode 26.
+        #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, *) {
             if let lmError = error as? LanguageModelError,
                case .contextSizeExceeded = lmError {
                 return true
             }
         }
+        #endif
         #endif
         let desc = String(describing: error).lowercased()
         return desc.contains("context") && (desc.contains("exceed") || desc.contains("window") || desc.contains("size"))
