@@ -12,13 +12,24 @@ struct BlockView: View {
     let footnotesByID: [String: Footnote]
     var isCollapsibleHeading: Bool = false
     var isCollapsed: Bool = false
+    var isFlashed: Bool = false
     var onToggleCollapse: (() -> Void)? = nil
     let onTapPlay: (Block) -> Void
     let onShowOriginalPage: (Int) -> Void
     let onOpenCrossRef: (String) -> Void
+    var onAskAboutBlock: ((Block) -> Void)? = nil
 
     private var isBlockActive: Bool {
         activeUtterance?.blockID == block.id
+    }
+
+    private var supportsAskAboutThis: Bool {
+        switch block.kind {
+        case .paragraph, .table, .figure, .equation:
+            return true
+        case .heading, .list, .code, .reference:
+            return false
+        }
     }
 
     var body: some View {
@@ -49,6 +60,11 @@ struct BlockView: View {
             Button("Play from here", systemImage: "play.fill") {
                 onTapPlay(block)
             }
+            if supportsAskAboutThis, let onAskAboutBlock {
+                Button("Ask about this", systemImage: "sparkles") {
+                    onAskAboutBlock(block)
+                }
+            }
             if let pageIndex = block.pageIndex {
                 Button("Show Original Page (\(pageIndex + 1))", systemImage: "doc.text.magnifyingglass") {
                     onShowOriginalPage(pageIndex)
@@ -75,7 +91,12 @@ struct BlockView: View {
     private var wholeBlockBackground: some View {
         let shouldTintBlock = isBlockActive && activeUtterance?.start == nil && activeUtterance?.end == nil
         return RoundedRectangle(cornerRadius: 10)
-            .fill(shouldTintBlock ? theme.blockHighlightBackgroundColor : .clear)
+            .fill(isFlashed ? Color.accentColor.opacity(0.20) : (shouldTintBlock ? theme.blockHighlightBackgroundColor : .clear))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isFlashed ? Color.accentColor.opacity(0.65) : .clear, lineWidth: 1.5)
+            )
+            .animation(.easeInOut(duration: 0.25), value: isFlashed)
     }
 
     @ViewBuilder

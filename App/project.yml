@@ -34,11 +34,17 @@ targets:
       - package: PaperCore
         product: ArxivImport
       - package: PaperCore
+        product: EPUBImport
+      - package: PaperCore
         product: PDFImport
       - package: PaperCore
         product: SpeechScript
       - package: PaperCore
         product: NeuralTTS
+      - package: PaperCore
+        product: PaperQA
+      - package: PaperCore
+        product: Annotations
       - package: SwiftMath
         product: SwiftMath
     settings:
@@ -49,6 +55,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: PaperVoice
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsMultipleScenes: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
@@ -62,6 +69,8 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         LSSupportsOpeningDocumentsInPlace: false
         UIFileSharingEnabled: true
+        NSUserActivityTypes:
+          - local.papervoice.openPaper
         UIBackgroundModes:
           - audio
         CFBundleDocumentTypes:
@@ -70,6 +79,11 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes:
               - com.adobe.pdf
+          - CFBundleTypeName: EPUB Document
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - org.idpf.epub-container
           - CFBundleTypeName: PaperVoice Paper
             CFBundleTypeRole: Editor
             LSHandlerRank: Owner

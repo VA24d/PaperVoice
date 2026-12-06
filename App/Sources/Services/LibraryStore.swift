@@ -1,5 +1,6 @@
 import ArxivImport
 import CoreTransferable
+import EPUBImport
 import Foundation
 import Observation
 import PDFImport
@@ -40,11 +41,17 @@ final class LibraryStore {
 
     let papersRootURL: URL
 
+    private enum ImportJobKind {
+        case pdf
+        case epub
+        case paperPackage
+    }
+
     private struct PendingImportJob {
         let queueItemID: UUID
         let stagedURL: URL
         let originalFileName: String
-        let isPaperPackage: Bool
+        let kind: ImportJobKind
     }
 
     private var pendingJobs: [PendingImportJob] = []
@@ -72,6 +79,10 @@ final class LibraryStore {
 
     func originalPDFURL(for paperID: UUID) -> URL {
         paperDirectory(for: paperID).appendingPathComponent("original.pdf")
+    }
+
+    func originalEPUBURL(for paperID: UUID) -> URL {
+        paperDirectory(for: paperID).appendingPathComponent("original.epub")
     }
 
     func mathCacheURL(for paperID: UUID) -> URL {
@@ -135,10 +146,10 @@ final class LibraryStore {
         progressByPaperID = loadedProgress
     }
 
-    // MARK: - Multi-Import Queue (PDF & .papervoice)
+    // MARK: - Multi-Import Queue (PDF, EPUB & .papervoice)
 
     /// `Documents/Import`, shown as "PaperVoice > Import" in the Files app and in Finder's device
-    /// file-sharing pane. PDFs and .papervoice packages put there are imported, then removed.
+    /// file-sharing pane. PDFs, EPUBs, and .papervoice packages put there are imported, then removed.
     static var importFolderURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Import", isDirectory: true)
@@ -149,7 +160,7 @@ final class LibraryStore {
         let folder = Self.importFolderURL
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let files = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
-            .filter { ["pdf", "papervoice"].contains($0.pathExtension.lowercased()) }
+            .filter { ["pdf", "epub", "papervoice"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         for file in files {
             enqueueImports(urls: [file])
@@ -168,7 +179,11 @@ final class LibraryStore {
         for sourceURL in urls {
             let fileName = sourceURL.lastPathComponent
             let ext = sourceURL.pathExtension.lowercased()
-            let isPackage = (ext == "papervoice")
+            let kind: ImportJobKind = switch ext {
+            case "papervoice": .paperPackage
+            case "epub": .epub
+            default: .pdf
+            }
             let itemID = UUID()
             let stagedURL = stagingRoot.appendingPathComponent("\(itemID.uuidString)-\(fileName)")
 
@@ -179,7 +194,7 @@ final class LibraryStore {
                     queueItemID: itemID,
                     stagedURL: stagedURL,
                     originalFileName: fileName,
-                    isPaperPackage: isPackage
+                    kind: kind
                 ))
             } catch {
                 importQueue.append(ImportQueueItem(
@@ -223,7 +238,8 @@ final class LibraryStore {
                 try? FileManager.default.removeItem(at: job.stagedURL)
             }
 
-            if job.isPaperPackage {
+            switch job.kind {
+            case .paperPackage:
                 updateQueueItem(job.queueItemID, status: .inProgress(.saving))
                 activeImport = ActiveImportStatus(fileName: job.originalFileName, phase: .saving)
                 do {
@@ -231,9 +247,21 @@ final class LibraryStore {
                     updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
                     anySucceeded = true
                 } catch {
-                    updateQueueItem(job.queueItemID, status: .failed(error.localizedDescription))
+                    updateQueueItem(job.queueItemID, status: .failed(Self.importErrorMessage(error)))
                 }
-            } else {
+            case .epub:
+                do {
+                    let paper = try await processStagedEPUB(
+                        stagedURL: job.stagedURL,
+                        fileName: job.originalFileName,
+                        queueItemID: job.queueItemID
+                    )
+                    updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
+                    anySucceeded = true
+                } catch {
+                    updateQueueItem(job.queueItemID, status: .failed(Self.importErrorMessage(error)))
+                }
+            case .pdf:
                 do {
                     let paper = try await processStagedPDF(
                         stagedURL: job.stagedURL,
@@ -243,7 +271,7 @@ final class LibraryStore {
                     updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
                     anySucceeded = true
                 } catch {
-                    updateQueueItem(job.queueItemID, status: .failed(error.localizedDescription))
+                    updateQueueItem(job.queueItemID, status: .failed(Self.importErrorMessage(error)))
                 }
             }
         }
@@ -293,6 +321,35 @@ final class LibraryStore {
             updateQueueItem(queueItemID, status: .inProgress(.saving))
             activeImport?.phase = .saving
 
+            importedPaper.id = paperID
+            try Self.writePaper(importedPaper, to: paperDir)
+
+            tombstones.removeAll { $0.id == paperID }
+            papers.insert(importedPaper, at: 0)
+            saveMetadata()
+            return importedPaper
+        } catch {
+            try? FileManager.default.removeItem(at: paperDir)
+            throw error
+        }
+    }
+
+    private func processStagedEPUB(stagedURL: URL, fileName: String, queueItemID: UUID) async throws -> Paper {
+        let paperID = UUID()
+        let paperDir = paperDirectory(for: paperID)
+        let destinationEPUB = paperDir.appendingPathComponent("original.epub")
+
+        updateQueueItem(queueItemID, status: .inProgress(.saving))
+        activeImport = ActiveImportStatus(fileName: fileName, phase: .saving)
+
+        do {
+            try FileManager.default.createDirectory(at: paperDir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: destinationEPUB.path) {
+                try FileManager.default.removeItem(at: destinationEPUB)
+            }
+            try FileManager.default.copyItem(at: stagedURL, to: destinationEPUB)
+
+            var importedPaper = try await Self.importWithEPUB(epubURL: destinationEPUB, assetsDir: paperDir)
             importedPaper.id = paperID
             try Self.writePaper(importedPaper, to: paperDir)
 
@@ -752,6 +809,24 @@ final class LibraryStore {
     private nonisolated static func importWithPDF(pdfURL: URL, assetsDir: URL) async throws -> Paper {
         let importer = PDFImporter()
         return try await importer.importPaper(pdfURL: pdfURL, assetsDir: assetsDir)
+    }
+
+    private nonisolated static func importWithEPUB(epubURL: URL, assetsDir: URL) async throws -> Paper {
+        let importer = EPUBImporter()
+        return try await importer.importBook(epubURL: epubURL, assetsDir: assetsDir)
+    }
+
+    private nonisolated static func importErrorMessage(_ error: Error) -> String {
+        if let importError = error as? ImportError {
+            switch importError {
+            case .parse(let message): return message
+            case .htmlUnavailable(let message): return message
+            case .network(let message): return message
+            case .notArxiv: return "Not an arXiv paper."
+            case .unreadablePDF: return "Could not read PDF."
+            }
+        }
+        return error.localizedDescription
     }
 
     private nonisolated static func writePaper(_ paper: Paper, to paperDir: URL) throws {

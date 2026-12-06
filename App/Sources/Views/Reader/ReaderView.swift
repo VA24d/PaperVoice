@@ -29,8 +29,14 @@ struct ReaderView: View {
     @State private var hierarchy: ReaderLayout.Hierarchy
     @State private var collapsedHeadingIDs: Set<String>
     @State private var summaryService: SectionSummaryService?
+    @State private var qaService: PaperQAService?
 
     @State private var showingOutline = false
+    @State private var showingAsk = false
+    @State private var askSeededBlock: Block?
+    @State private var flashedBlockID: String?
+    @State private var flashTask: Task<Void, Never>?
+    @State private var pendingJumpBlockID: String?
     @State private var showingAppearance = false
     @State private var showingSettings = false
     @State private var pdfSheetPage: PDFPageSelection?
@@ -80,7 +86,15 @@ struct ReaderView: View {
     }
 
     private var hasOriginalPDF: Bool {
-        FileManager.default.fileExists(atPath: libraryStore.originalPDFURL(for: paper.id).path)
+        paper.source != .epub && FileManager.default.fileExists(atPath: libraryStore.originalPDFURL(for: paper.id).path)
+    }
+
+    private var sourceLabel: String {
+        switch paper.source {
+        case .arxivHTML: "arXiv HTML"
+        case .pdfOnDevice: "On-Device PDF"
+        case .epub: "EPUB"
+        }
     }
 
     private var footnotesByID: [String: Footnote] {
@@ -180,9 +194,10 @@ struct ReaderView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ZStack(alignment: .bottom) {
-                theme.backgroundColor
-                    .ignoresSafeArea()
+            HStack(spacing: 0) {
+                ZStack(alignment: .bottom) {
+                    theme.backgroundColor
+                        .ignoresSafeArea()
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -263,11 +278,34 @@ struct ReaderView: View {
 
                     MiniPlayerBar(playback: playback)
                 }
+                }
+
+                if showingAsk && horizontalSizeClass == .regular {
+                    Divider()
+                    askPanelContent(proxy: proxy, isSidePanel: true)
+                        .frame(width: 380)
+                        .background(Color(.systemBackground))
+                        .transition(.move(edge: .trailing))
+                }
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        askSeededBlock = nil
+                        if horizontalSizeClass == .regular {
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                showingAsk.toggle()
+                            }
+                        } else {
+                            showingAsk = true
+                        }
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .accessibilityLabel("Ask about this paper")
+
                     Button {
                         showingOutline = true
                     } label: {
@@ -387,6 +425,15 @@ struct ReaderView: View {
                     }
                 }
             }
+            .sheet(isPresented: askSheetBinding) {
+                askPanelContent(proxy: proxy, isSidePanel: false)
+                    .presentationDetents([.medium, .large])
+            }
+            .onChange(of: pendingJumpBlockID) { _, blockID in
+                guard let blockID else { return }
+                pendingJumpBlockID = nil
+                jumpToCitedBlock(blockID, proxy: proxy)
+            }
         }
         .preferredColorScheme(theme.preferredColorScheme)
         .onChange(of: paper) { _, newPaper in
@@ -398,9 +445,18 @@ struct ReaderView: View {
                 paperID: newPaper.id,
                 paperDirectory: libraryStore.paperDirectory(for: newPaper.id)
             )
+            qaService?.stopGenerating()
+            qaService?.stopSpeaking(resumePaperIfNeeded: false)
+            qaService = PaperQAService(
+                paper: newPaper,
+                paperDirectory: libraryStore.paperDirectory(for: newPaper.id)
+            )
         }
         .onDisappear {
             summaryService?.cancelAll()
+            qaService?.stopGenerating()
+            qaService?.stopSpeaking(resumePaperIfNeeded: false)
+            flashTask?.cancel()
         }
         .task(id: paper.id) {
             #if DEBUG
@@ -409,6 +465,11 @@ struct ReaderView: View {
             if summaryService?.paperID != paper.id {
                 summaryService?.cancelAll()
                 summaryService = SectionSummaryService(paperID: paper.id, paperDirectory: paperDirectory)
+            }
+            if qaService?.paper.id != paper.id {
+                qaService?.stopGenerating()
+                qaService?.stopSpeaking(resumePaperIfNeeded: false)
+                qaService = PaperQAService(paper: paper, paperDirectory: paperDirectory)
             }
             libraryStore.markOpened(paperID: paper.id)
             await playback.load(paper: paper, libraryStore: libraryStore, engineManager: engineManager)
@@ -419,6 +480,9 @@ struct ReaderView: View {
                 didAutoStart = true
                 playback.play()
             }
+            #if DEBUG && targetEnvironment(simulator)
+            await runSimulatorQAHooksIfRequested()
+            #endif
         }
     }
 
@@ -439,18 +503,25 @@ struct ReaderView: View {
                 footnotesByID: footnotesByID,
                 isCollapsibleHeading: isCollapsible,
                 isCollapsed: collapsedHeadingIDs.contains(block.id),
+                isFlashed: flashedBlockID == block.id,
                 onToggleCollapse: isCollapsible ? { toggleSection(block.id) } : nil,
                 onTapPlay: { tapped in
                     isAutoScrollPaused = false
                     playback.playFromBlock(tapped.id)
                 },
                 onShowOriginalPage: { pageIdx in
-                    pdfSheetPage = PDFPageSelection(pageIndex: pageIdx)
+                    if hasOriginalPDF {
+                        pdfSheetPage = PDFPageSelection(pageIndex: pageIdx)
+                    }
                 },
                 onOpenCrossRef: { targetID in
                     isAutoScrollPaused = true
                     let didExpand = expandSectionsContaining(blockID: targetID, includeSelfIfHeading: true)
                     scrollToBlock(targetID, anchor: .center, proxy: proxy, didExpand: didExpand)
+                },
+                onAskAboutBlock: { selected in
+                    askSeededBlock = selected
+                    showingAsk = true
                 }
             )
             .opacity(isDimmed ? 0.35 : 1.0)
@@ -491,7 +562,9 @@ struct ReaderView: View {
                     playback.playFromBlock(tapped.id)
                 },
                 onShowOriginalPage: { pageIdx in
-                    pdfSheetPage = PDFPageSelection(pageIndex: pageIdx)
+                    if hasOriginalPDF {
+                        pdfSheetPage = PDFPageSelection(pageIndex: pageIdx)
+                    }
                 },
                 onOpenCrossRef: { targetID in
                     isAutoScrollPaused = true
@@ -503,6 +576,86 @@ struct ReaderView: View {
             .id(groupID)
         }
     }
+
+    private var askSheetBinding: Binding<Bool> {
+        Binding(
+            get: { showingAsk && horizontalSizeClass != .regular },
+            set: { if !$0 { showingAsk = false } }
+        )
+    }
+
+    @ViewBuilder
+    private func askPanelContent(proxy: ScrollViewProxy, isSidePanel: Bool) -> some View {
+        let activeService = qaService ?? PaperQAService(paper: paper, paperDirectory: paperDirectory)
+        AskView(
+            qaService: activeService,
+            engineManager: engineManager,
+            playback: playback,
+            seededBlock: $askSeededBlock,
+            isSidePanel: isSidePanel,
+            onJumpToBlock: { targetBlockID in
+                jumpToCitedBlock(targetBlockID, proxy: proxy)
+            },
+            onCloseSidePanel: {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    showingAsk = false
+                }
+            }
+        )
+        .onAppear {
+            if qaService == nil {
+                qaService = activeService
+            }
+        }
+    }
+
+    private func jumpToCitedBlock(_ blockID: String, proxy: ScrollViewProxy) {
+        isAutoScrollPaused = true
+        let didExpand = expandSectionsContaining(blockID: blockID, includeSelfIfHeading: true)
+        scrollToBlock(blockID, anchor: .center, proxy: proxy, didExpand: didExpand)
+        flashTask?.cancel()
+        flashedBlockID = blockID
+        flashTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            flashedBlockID = nil
+        }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private func runSimulatorQAHooksIfRequested() async {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: "openAsk") {
+            showingAsk = true
+        }
+        guard let rawQuestions = defaults.string(forKey: "askQuestions"),
+              let service = qaService else {
+            return
+        }
+        if defaults.bool(forKey: "clearQA") {
+            service.clearConversation()
+        }
+        showingAsk = true
+        let questions = rawQuestions
+            .components(separatedBy: "||")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for q in questions {
+            service.ask(question: q)
+            while service.isGenerating {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        if defaults.bool(forKey: "jumpFirstCitation"),
+           let target = service.messages.last(where: { $0.role == .assistant && !$0.sources.isEmpty })?.sources.first {
+            if horizontalSizeClass != .regular {
+                showingAsk = false
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            pendingJumpBlockID = target.primaryBlockID
+        }
+    }
+    #endif
 
     private var activeUtteranceForReader: Utterance? {
         guard playback.paper?.id == paper.id else { return nil }
@@ -613,7 +766,7 @@ struct ReaderView: View {
                         .foregroundStyle(theme.mutedTextColor)
                 }
 
-                Text(paper.source == .arxivHTML ? "arXiv HTML" : "On-Device PDF")
+                Text(sourceLabel)
                     .font(.caption.weight(.medium))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)

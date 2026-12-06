@@ -1,0 +1,494 @@
+import PaperModel
+import PaperQA
+import SwiftUI
+
+struct AskView: View {
+    @Bindable var qaService: PaperQAService
+    @Bindable var engineManager: SpeechEngineManager
+    @Bindable var playback: PlaybackController
+
+    @Binding var seededBlock: Block?
+    let isSidePanel: Bool
+    let onJumpToBlock: (String) -> Void
+    var onCloseSidePanel: (() -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draftQuestion: String = ""
+    @FocusState private var isInputFocused: Bool
+
+    var body: some View {
+        Group {
+            if isSidePanel {
+                VStack(spacing: 0) {
+                    sidePanelHeader
+                    Divider()
+                    panelBody
+                }
+            } else {
+                NavigationStack {
+                    panelBody
+                        .navigationTitle("Ask Paper")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            if !qaService.messages.isEmpty {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    Button("Clear", role: .destructive) {
+                                        qaService.clearConversation()
+                                    }
+                                    .font(.subheadline)
+                                }
+                            }
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Done") {
+                                    dismiss()
+                                }
+                            }
+                        }
+                }
+            }
+        }
+        .onDisappear {
+            qaService.stopSpeaking(resumePaperIfNeeded: true)
+        }
+    }
+
+    private var sidePanelHeader: some View {
+        HStack {
+            Text("Ask Paper")
+                .font(.headline)
+            Spacer()
+            if !qaService.messages.isEmpty {
+                Button("Clear", role: .destructive) {
+                    qaService.clearConversation()
+                }
+                .font(.subheadline)
+            }
+            Button {
+                onCloseSidePanel?()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close Ask Paper")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var panelBody: some View {
+        VStack(spacing: 0) {
+            if let unavailable = qaService.availabilityState.reasonText {
+                availabilityBanner(reason: unavailable)
+            }
+
+            if let speechErr = qaService.speechError {
+                speechErrorBanner(speechErr)
+            }
+
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if qaService.messages.isEmpty {
+                            emptyStateView
+                        } else {
+                            ForEach(qaService.messages) { message in
+                                messageRow(message)
+                                    .id(message.id)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: qaService.messages.count) { _, _ in
+                    scrollToLatest(proxy: scrollProxy)
+                }
+                .onChange(of: qaService.messages.last?.text) { _, _ in
+                    scrollToLatest(proxy: scrollProxy)
+                }
+            }
+
+            Divider()
+
+            composerArea
+        }
+    }
+
+    // MARK: - Subviews
+
+    private func availabilityBanner(reason: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(.orange)
+                .font(.subheadline)
+            Text("\(reason) Answers will show the top matching paper excerpts.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.10))
+    }
+
+    private func speechErrorBanner(_ error: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "speaker.slash.fill")
+                .foregroundStyle(.red)
+                .font(.caption)
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.primary)
+            Spacer()
+            Button("Dismiss") {
+                qaService.speechError = nil
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color.red.opacity(0.10))
+    }
+
+    private var emptyStateView: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Ask about this paper", systemImage: "sparkles")
+                    .font(.headline)
+                Text("Answers are grounded only in the open paper with citations that jump to the source.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 4)
+
+            if seededBlock != nil {
+                seededStarterRow
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Suggested questions")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+
+                ForEach(PaperQAService.starterQuestions, id: \.self) { question in
+                    Button {
+                        submit(question: question)
+                    } label: {
+                        HStack {
+                            Text(question)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                            Spacer()
+                            Image(systemName: "arrow.up.circle")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(Color(.secondarySystemBackground))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var seededStarterRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Quick prompts for selection")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+
+            HStack(spacing: 8) {
+                ForEach(["Explain this", "Summarize key point", "What does this show?"], id: \.self) { prompt in
+                    Button(prompt) {
+                        submit(question: prompt)
+                    }
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func messageRow(_ message: QAMessage) -> some View {
+        if message.role == .user {
+            HStack {
+                Spacer(minLength: 40)
+                VStack(alignment: .trailing, spacing: 4) {
+                    if let pinned = message.pinnedBlockLabel {
+                        Label("Focused on \(pinned)", systemImage: "scope")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                    Text(message.text)
+                        .font(.body)
+                        .foregroundStyle(.white)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.accentColor)
+                )
+            }
+        } else {
+            HStack {
+                VStack(alignment: .leading, spacing: 8) {
+                    if message.isStreaming && message.text.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Searching paper & thinking…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        answerTextView(for: message)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .environment(\.openURL, OpenURLAction { url in
+                                if url.scheme == "papervoice-cite",
+                                   let host = url.host,
+                                   let index = Int(host),
+                                   let source = message.sources.first(where: { $0.index == index }) {
+                                    jump(to: source)
+                                    return .handled
+                                }
+                                return .systemAction
+                            })
+                    }
+
+                    if !message.isStreaming {
+                        let citedSources = resolvedCitationChips(for: message)
+                        if !citedSources.isEmpty {
+                            citationChipsView(citedSources)
+                        }
+
+                        if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            HStack(spacing: 12) {
+                                let isSpeakingThis = qaService.speakingMessageID == message.id
+                                Button {
+                                    qaService.toggleSpeak(
+                                        message: message,
+                                        engineManager: engineManager,
+                                        playback: playback
+                                    )
+                                } label: {
+                                    if isSpeakingThis && qaService.isSynthesizingSpeech {
+                                        Label("Preparing…", systemImage: "waveform")
+                                    } else if isSpeakingThis {
+                                        Label("Stop", systemImage: "stop.fill")
+                                    } else {
+                                        Label("Read aloud", systemImage: "speaker.wave.2")
+                                    }
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(isSpeakingThis ? Color.red : Color.accentColor)
+                                .buttonStyle(.plain)
+
+                                Spacer()
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color(.secondarySystemBackground))
+                )
+                Spacer(minLength: 24)
+            }
+        }
+    }
+
+    private func answerTextView(for message: QAMessage) -> Text {
+        let segments = CitationParser.parseSegments(in: message.text, sources: message.sources)
+        var attributed = AttributedString()
+        for segment in segments {
+            switch segment {
+            case .text(let str):
+                attributed.append(AttributedString(str))
+            case .citation(let number, _):
+                var chip = AttributedString("[\(number)]")
+                chip.link = URL(string: "papervoice-cite://\(number)")
+                chip.foregroundColor = .accentColor
+                chip.font = .callout.weight(.semibold)
+                attributed.append(chip)
+            }
+        }
+        return Text(attributed)
+    }
+
+    private func resolvedCitationChips(for message: QAMessage) -> [CitationSource] {
+        let inline = CitationParser.extractCitations(from: message.text, sources: message.sources)
+        if !inline.isEmpty {
+            return inline.sorted { $0.index < $1.index }
+        }
+        if message.isExtractiveFallback {
+            return message.sources
+        }
+        return []
+    }
+
+    private func citationChipsView(_ sources: [CitationSource]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(sources) { source in
+                    Button {
+                        jump(to: source)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("[\(source.index)]")
+                                .fontWeight(.bold)
+                                .foregroundStyle(Color.accentColor)
+                            Text(source.sectionLabel)
+                                .lineLimit(1)
+                            if let page = source.pageIndex {
+                                Text("· p.\(page + 1)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule()
+                                .fill(Color(.tertiarySystemBackground))
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.accentColor.opacity(0.25), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Jump to citation \(source.index), \(source.sectionLabel)")
+                }
+            }
+        }
+    }
+
+    private var composerArea: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let seededBlock {
+                HStack(spacing: 8) {
+                    Image(systemName: "scope")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("Focused on \(PaperQAService.blockDisplayLabel(seededBlock))")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        self.seededBlock = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear focused block")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.accentColor.opacity(0.10))
+                )
+            }
+
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Ask about this paper…", text: $draftQuestion, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...4)
+                    .focused($isInputFocused)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        submitCurrentDraft()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color(.secondarySystemBackground))
+                    )
+
+                if qaService.isGenerating {
+                    Button {
+                        qaService.stopGenerating()
+                    } label: {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.red)
+                    }
+                    .accessibilityLabel("Stop generating")
+                } else {
+                    Button {
+                        submitCurrentDraft()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.4))
+                    }
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send question")
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color(.systemBackground))
+    }
+
+    private var canSend: Bool {
+        !draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func submitCurrentDraft() {
+        let text = draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        draftQuestion = ""
+        submit(question: text)
+    }
+
+    private func submit(question: String) {
+        let pinned = seededBlock
+        seededBlock = nil
+        isInputFocused = false
+        qaService.ask(question: question, pinnedBlock: pinned)
+    }
+
+    private func jump(to source: CitationSource) {
+        if !isSidePanel {
+            dismiss()
+        }
+        onJumpToBlock(source.primaryBlockID)
+    }
+
+    private func scrollToLatest(proxy: ScrollViewProxy) {
+        guard let lastID = qaService.messages.last?.id else { return }
+        withAnimation(.easeOut(duration: 0.2)) {
+            proxy.scrollTo(lastID, anchor: .bottom)
+        }
+    }
+}
