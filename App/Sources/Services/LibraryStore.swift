@@ -100,6 +100,19 @@ final class LibraryStore {
         queueTask != nil || activeImport != nil
     }
 
+    /// An import that was killed part-way (app closed or redeployed mid-import) leaves a paper folder
+    /// with the original file and images but no paper.json. Such folders are never shown and only take
+    /// space, so they are removed once they are over an hour old and no import is running.
+    /// A folder whose paper.json exists but fails to decode is kept: it may come from a newer app version.
+    private static func removeAbandonedImportFolder(_ dir: URL, isImporting: Bool) {
+        guard !isImporting else { return }
+        let fm = FileManager.default
+        let attributes = try? fm.attributesOfItem(atPath: dir.path)
+        let modified = attributes?[.modificationDate] as? Date ?? .distantFuture
+        guard Date().timeIntervalSince(modified) > 3600 else { return }
+        try? fm.removeItem(at: dir)
+    }
+
     func loadLibrary() {
         let fm = FileManager.default
         let decoder = Self.makeDecoder()
@@ -135,6 +148,10 @@ final class LibraryStore {
             guard isDir else { continue }
 
             let paperURL = dir.appendingPathComponent("paper.json")
+            if !fm.fileExists(atPath: paperURL.path) {
+                Self.removeAbandonedImportFolder(dir, isImporting: isImporting)
+                continue
+            }
             guard let data = try? Data(contentsOf: paperURL),
                   let paper = try? decoder.decode(Paper.self, from: data) else {
                 continue
