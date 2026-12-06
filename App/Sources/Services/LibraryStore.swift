@@ -398,18 +398,13 @@ final class LibraryStore {
             try FileManager.default.copyItem(at: stagedURL, to: destinationEPUB)
 
             var importedPaper = try await Self.importWithEPUB(epubURL: destinationEPUB, assetsDir: paperDir)
-            if let existing = paperToUpdate(matching: importedPaper) {
-                let updated = try replaceContents(of: existing, with: importedPaper, from: paperDir)
-                return (updated, true)
-            }
-
             importedPaper.id = paperID
             try Self.writePaper(importedPaper, to: paperDir)
 
             tombstones.removeAll { $0.id == paperID }
             papers.insert(importedPaper, at: 0)
             saveMetadata()
-            return (importedPaper, false)
+            return importedPaper
         } catch {
             try? FileManager.default.removeItem(at: paperDir)
             throw error
