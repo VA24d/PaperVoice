@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#000000"/><stop offset="1" stop-color="#000000"/></linearGradient>
+    <radialGradient id="halo" cx="0.3" cy="0.22" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.0"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#BDBDBD"/><stop offset="1" stop-color="#9E9E9E"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E6E6E6"/></linearGradient>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="28"/></filter>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="22"/></filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#halo)"/>
+  <g transform="translate(-35 0)">
+  <path d="M206 236 h258 l126 126 v436 a40 40 0 0 1 -40 40 h-344 a40 40 0 0 1 -40 -40 v-522 a40 40 0 0 1 40 -40 z"
+        fill="#000" opacity="0.0" filter="url(#shadow)" transform="translate(0 24)"/>
+  <path d="M206 220 h258 l126 126 v436 a40 40 0 0 1 -40 40 h-344 a40 40 0 0 1 -40 -40 v-522 a40 40 0 0 1 40 -40 z" fill="url(#page)"/>
+  <path d="M464 220 v94 a32 32 0 0 0 32 32 h94 z" fill="#7A7A7A"/>
+  <g fill="#3A3A3A"><rect x="232" y="420" width="250" height="34" rx="17"/><rect x="232" y="500" width="210" height="34" rx="17"/><rect x="232" y="580" width="250" height="34" rx="17"/><rect x="232" y="660" width="150" height="34" rx="17"/></g>
+  <g fill="#FFFFFF" opacity="0.25" filter="url(#blur)"><rect x="616" y="452.0" width="48" height="120" rx="24"/><rect x="682" y="397.0" width="48" height="230" rx="24"/><rect x="748" y="342.0" width="48" height="340" rx="24"/><rect x="814" y="407.0" width="48" height="210" rx="24"/><rect x="880" y="457.0" width="48" height="110" rx="24"/></g>
+  <g fill="url(#wave)"><rect x="616" y="452.0" width="48" height="120" rx="24"/><rect x="682" y="397.0" width="48" height="230" rx="24"/><rect x="748" y="342.0" width="48" height="340" rx="24"/><rect x="814" y="407.0" width="48" height="210" rx="24"/><rect x="880" y="457.0" width="48" height="110" rx="24"/></g>
+  </g>
+</svg>
