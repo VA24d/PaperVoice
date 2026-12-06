@@ -21,10 +21,20 @@ The release files are:
 - SideStore and AltStore source: `https://github.com/papervoice-app/PaperVoice/releases/latest/download/altstore-source.json`
 - The app itself: [`PaperVoice.ipa`](https://github.com/papervoice-app/PaperVoice/releases/latest/download/PaperVoice.ipa)
 
+## Sharing links to PaperVoice
+
+PaperVoice adds an **Add Paper from Link** action to the Shortcuts app. To put it in the share sheet:
+
+1. Open **Shortcuts**, tap **+**, and add the **Add Paper from Link** action.
+2. Tap the shortcut's info button, turn on **Show in Share Sheet**, and set it to receive **URLs** and **Text**.
+3. Set the action's **Link** to **Shortcut Input**.
+
+In Safari or any app, tap **Share** on a paper page, arXiv link or DOI and pick the shortcut. PaperVoice opens with the link filled in. You can also say "Add a paper to PaperVoice" to Siri.
+
 ## Free Apple ID limits
 
 - **3 apps.** A free account can have 3 sideloaded apps installed at once, and SideStore counts as one of them.
-- **10 app IDs a week.** PaperVoice has no extensions, so it uses one.
+- **10 app IDs a week.** PaperVoice has no extensions (sharing links in uses a Shortcut, not a Share extension), so it uses one.
 - **No iCloud capability.** Free accounts can't sign iCloud entitlements, so PaperVoice syncs through a folder you pick in Files: **Settings → Choose Sync Folder**, then choose a folder in iCloud Drive on each device. Single papers can also be AirDropped as `.papervoice` files.
 
 ## Publishing a release
