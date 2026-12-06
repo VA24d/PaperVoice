@@ -72,11 +72,11 @@ struct LatexSpeechTests {
         #expect(spoken.contains("L sub ORPO"))
         #expect(spoken.contains("equals"))
         #expect(spoken.contains("L sub SFT"))
-        #expect(spoken.contains("r superscript plus"))
+        #expect(spoken.contains("r plus"))
         #expect(spoken.contains("theta"))
         #expect(spoken.contains("plus lambda"))
         #expect(spoken.contains("L sub OR"))
-        #expect(spoken.contains("r superscript minus"))
+        #expect(spoken.contains("r minus"))
     }
 
     @Test("R2Vul Equation 2: SFT loss")
@@ -90,7 +90,7 @@ struct LatexSpeechTests {
         #expect(spoken.contains("minus 1 over n"))
         #expect(spoken.contains("the sum from i equals 1 to n of"))
         #expect(spoken.contains("log P"))
-        #expect(spoken.contains("r sub i superscript plus"))
+        #expect(spoken.contains("r sub i plus"))
         #expect(spoken.contains("given"))
         #expect(spoken.contains("x sub i"))
         #expect(spoken.contains("theta"))
@@ -108,8 +108,8 @@ struct LatexSpeechTests {
         #expect(spoken.contains("log sigma"))
         #expect(spoken.contains("the fraction"))
         #expect(spoken.contains("odds sub theta"))
-        #expect(spoken.contains("r sub i superscript plus"))
-        #expect(spoken.contains("r sub i superscript minus"))
+        #expect(spoken.contains("r sub i plus"))
+        #expect(spoken.contains("r sub i minus"))
         #expect(spoken.contains("given"))
         #expect(spoken.contains("over"))
     }
@@ -124,7 +124,7 @@ struct LatexSpeechTests {
 
         #expect(LatexSpeech.verbalize("x^{2} + y^{3} + z^{n}") == "x squared plus y cubed plus z to the power n")
         #expect(LatexSpeech.verbalize(#"\prod_{k=1}^{m} \exp(x_k)"#).contains("the product from k equals 1 to m of exp of x sub k"))
-        #expect(LatexSpeech.verbalize(#"r^{+} \succ r^{-}"#) == "r superscript plus is preferred over r superscript minus")
+        #expect(LatexSpeech.verbalize(#"r^{+} \succ r^{-}"#) == "r plus is preferred over r minus")
         #expect(LatexSpeech.verbalize(#"\| w \|_{2}"#) == "the norm of w sub 2")
         #expect(LatexSpeech.verbalize(#"\hat{y} + \bar{x} + \tilde{z}"#) == "y hat plus x bar plus z tilde")
         #expect(LatexSpeech.verbalize(#"\mathbb{E}_{x \sim D}[f(x)]"#) == "expected value over x distributed as D of f of x")
@@ -501,7 +501,7 @@ struct NarrationModeTests {
         #expect(call?.context.contains("number of valid reasoning chains") == true)
 
         let p1Utterance = explained.first { $0.blockID == "p1" }!
-        #expect(p1Utterance.spokenText.contains("r sub i superscript plus"))
+        #expect(p1Utterance.spokenText.contains("r sub i plus"))
 
         let eqUtterance = explained.first { $0.blockID == "eq2" }!
         #expect(eqUtterance.spokenText == "Equation 2: \(explanation)")
@@ -690,5 +690,16 @@ struct ListeningFixTests {
         #expect(TextNormalizer.normalize("generic pre-training and re-ranking") == "generic pre training and re ranking")
         #expect(TextNormalizer.normalize("zero-shot fine-tuning") == "zero-shot fine-tuning")
         #expect(TextNormalizer.normalize("VulLLM and CodeBERT on macOS") == "Vul L L M and Code bert on mac O S")
+    }
+}
+
+@Suite struct SymbolCleanupTests {
+    @Test func symbolsDatesAndLeftovers() {
+        #expect(TextNormalizer.normalize("The column #Auto counts pairs & items.") == "The column number of Auto counts pairs and items.")
+        #expect(TextNormalizer.normalize("HumanEval pass@1 is 6.41") == "HumanEval pass at 1 is 6.41")
+        #expect(TextNormalizer.normalize("Released 2021-03, trained on 10-20 GPUs") == "Released March 2021, trained on 10 to 20 G P Us")
+        #expect(TextNormalizer.normalize("An arrow (↑) means higher.") == "An arrow (up arrow) means higher.")
+        #expect(TextNormalizer.normalize("An arrow () means higher..") == "An arrow means higher.")
+        #expect(TextNormalizer.normalize("Contact her at jane.doe@gmail.com.") == "Contact her at an email address.")
     }
 }

@@ -75,6 +75,8 @@ public enum TextNormalizer {
     ]
 
     private static let symbolRules: [(pattern: String, replacement: String)] = [
+        ("↑", " up arrow "),
+        ("↓", " down arrow "),
         ("≤", " less than or equal to "),
         ("≥", " greater than or equal to "),
         ("≠", " not equal to "),
@@ -120,6 +122,20 @@ public enum TextNormalizer {
                 trimmed.removeLast()
             }
             return trimmed.isEmpty ? raw : "link" + trailing
+        })
+
+        // 1a. Emails -> "an email address"; "Pass@1" -> "pass at 1".
+        rules.append(RegexReplacement(#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, template: "an email address"))
+        rules.append(RegexReplacement(#"(?<=[A-Za-z])@(?=\d|k\b)"#, template: " at "))
+        // 1a2. "#Auto" -> "number of Auto", "#3" -> "number 3"; "&" -> "and".
+        rules.append(RegexReplacement(#"(?<![A-Za-z0-9&])#\s?(?=[A-Za-z])"#, template: "number of "))
+        rules.append(RegexReplacement(#"(?<![A-Za-z0-9&])#\s?(?=\d)"#, template: "number "))
+        rules.append(RegexReplacement(#"\s*&\s*"#, template: " and "))
+        // 1a3. Year-month dates are not ranges: "2021-03" -> "March 2021".
+        rules.append(RegexReplacement(#"\b((?:19|20)\d{2})-(0[1-9]|1[0-2])\b(?!-\d)"#) { match, source in
+            let year = source.substring(with: match.range(at: 1))
+            let month = Int(source.substring(with: match.range(at: 2))) ?? 1
+            return "\(DateFormatter().monthSymbols[month - 1]) \(year)"
         })
 
         // 1b. snake_case identifiers -> spaced words ("item_num" -> "item num")
@@ -225,7 +241,9 @@ public enum TextNormalizer {
         return rules
     }()
 
-    private static let collapseSpacesRegex = try! NSRegularExpression(pattern: #"[ \t\r\n]+"#)
+    private static let emptyParensRegex = try! NSRegularExpression(pattern: #"\(\s*\)"#)
+    private static let doublePeriodRegex = try! NSRegularExpression(pattern: #"(?<!\.)\.\.(?!\.)"#)
+        private static let collapseSpacesRegex = try! NSRegularExpression(pattern: #"[ \t\r\n]+"#)
     private static let spaceBeforePunctRegex = try! NSRegularExpression(pattern: #"\s+([.,;:!?])"#)
 
     // MARK: - Public API
@@ -275,7 +293,11 @@ public enum TextNormalizer {
         return s.isEmpty ? "0" : s
     }
 
-    private static func cleanSpacing(_ text: String) -> String {
+    private static func cleanSpacing(_ input: String) -> String {
+        var text = emptyParensRegex.stringByReplacingMatches(
+            in: input, range: NSRange(location: 0, length: (input as NSString).length), withTemplate: "")
+        text = doublePeriodRegex.stringByReplacingMatches(
+            in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: ".")
         let ns1 = text as NSString
         var out = collapseSpacesRegex.stringByReplacingMatches(
             in: text,
@@ -288,6 +310,8 @@ public enum TextNormalizer {
             range: NSRange(location: 0, length: ns2.length),
             withTemplate: "$1"
         )
+        out = out.replacingOccurrences(of: #"\(\s+"#, with: "(", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+\)"#, with: ")", options: .regularExpression)
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

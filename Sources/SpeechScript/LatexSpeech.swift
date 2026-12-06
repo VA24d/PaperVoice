@@ -1081,13 +1081,13 @@ public enum LatexSpeech {
 
     private static func renderSuperscript(_ sup: Expr) -> String {
         if sup == .op("plus") {
-            return "superscript plus"
+            return "plus"
         }
         if sup == .op("minus") {
-            return "superscript minus"
+            return "minus"
         }
         if sup == .op("times") {
-            return "superscript star"
+            return "star"
         }
         if case .atom(let s, _) = sup {
             switch s {
@@ -1102,8 +1102,8 @@ public enum LatexSpeech {
         }
         let text = renderExpr(sup)
         if text.isEmpty { return "" }
-        if text == "plus" { return "superscript plus" }
-        if text == "minus" { return "superscript minus" }
+        if text == "plus" { return "plus" }
+        if text == "minus" { return "minus" }
         if text == "2" { return "squared" }
         if text == "3" { return "cubed" }
         return "to the power \(text)"
