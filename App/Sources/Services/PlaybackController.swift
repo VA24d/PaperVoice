@@ -4,16 +4,25 @@ import NeuralTTS
 import Foundation
 import MediaPlayer
 import Observation
+import UIKit
 import PaperModel
 import SpeechScript
 
 @Observable
 @MainActor
 final class PlaybackController {
-    private(set) var paper: Paper?
-    private(set) var utterances: [Utterance] = []
+    private(set) var paper: Paper? {
+        didSet { if oldValue?.id != paper?.id { loadNowPlayingArtwork() } }
+    }
+    private(set) var utterances: [Utterance] = [] {
+        didSet { utteranceStartSeconds = Self.estimatedTimeline(for: utterances) }
+    }
     private(set) var currentUtteranceIndex: Int = 0
-    private(set) var isPlaying: Bool = false
+    /// Every change is mirrored to Now Playing, including stops the user didn't ask for (errors, end of
+    /// the paper), so Control Center and the lock screen never show a stale "playing" state.
+    private(set) var isPlaying: Bool = false {
+        didSet { if oldValue != isPlaying { updateNowPlayingInfo() } }
+    }
     private(set) var isBuildingScript: Bool = false
     private(set) var isSynthesizing: Bool = false
     private(set) var isUsingFallbackEngine: Bool = false
@@ -83,6 +92,12 @@ final class PlaybackController {
     private var scheduledInFlightCount = 0
     private var hasQueuedSession = false
     private var slotAvailableContinuation: CheckedContinuation<Void, Never>?
+
+    /// Estimated start time of each utterance at 1x, in seconds, plus the total at the end. Speech is
+    /// synthesized sentence by sentence, so there is no real timeline; this one drives the Now Playing
+    /// progress bar, scrubbing and the 15-second skip buttons.
+    @ObservationIgnored private var utteranceStartSeconds: [Double] = [0]
+    @ObservationIgnored private var nowPlayingArtwork: MPMediaItemArtwork?
 
     private var wasPlayingBeforeInterruption = false
     private var remoteCommandsConfigured = false
@@ -687,15 +702,26 @@ final class PlaybackController {
 
         center.skipForwardCommand.isEnabled = true
         center.skipForwardCommand.preferredIntervals = [15]
-        center.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.nextSentence() }
+        center.skipForwardCommand.addTarget { [weak self] event in
+            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
+            Task { @MainActor [weak self] in self?.skip(seconds: interval) }
             return .success
         }
 
         center.skipBackwardCommand.isEnabled = true
         center.skipBackwardCommand.preferredIntervals = [15]
-        center.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.previousSentence() }
+        center.skipBackwardCommand.addTarget { [weak self] event in
+            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
+            Task { @MainActor [weak self] in self?.skip(seconds: -interval) }
+            return .success
+        }
+
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
+                return .commandFailed
+            }
+            Task { @MainActor [weak self] in self?.seek(toEstimatedSeconds: position) }
             return .success
         }
 
@@ -720,19 +746,77 @@ final class PlaybackController {
         }
 
         let section = currentSectionTitle ?? paper.authors.first ?? "PaperVoice"
+        let index = min(max(currentUtteranceIndex, 0), max(0, utteranceStartSeconds.count - 1))
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: paper.title,
             MPMediaItemPropertyArtist: section,
-            MPMediaItemPropertyAlbumTitle: currentSectionTitle ?? paper.title,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentUtteranceIndex),
-            MPMediaItemPropertyPlaybackDuration: Double(max(1, utterances.count)),
+            MPMediaItemPropertyAlbumTitle: paper.authors.prefix(3).joined(separator: ", "),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: utteranceStartSeconds[index],
+            MPMediaItemPropertyPlaybackDuration: max(1, utteranceStartSeconds.last ?? 1),
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? speed : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
+        if let nowPlayingArtwork {
+            info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
+        }
         if let activeEngine {
             info[MPMediaItemPropertyComposer] = activeEngine.displayName
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// Characters per second of a neural voice at 1x, measured roughly on Kokoro: about 150 words a minute.
+    private nonisolated static let estimatedCharactersPerSecond = 14.5
+
+    nonisolated static func estimatedTimeline(for utterances: [Utterance]) -> [Double] {
+        var starts: [Double] = [0]
+        starts.reserveCapacity(utterances.count + 1)
+        var t = 0.0
+        for u in utterances {
+            t += Double(u.spokenText.count) / estimatedCharactersPerSecond + max(0, u.pauseAfter)
+            starts.append(t)
+        }
+        return starts
+    }
+
+    /// Moves by about `seconds` of speech (negative goes back), always by at least one sentence.
+    func skip(seconds: Double) {
+        guard !utterances.isEmpty else { return }
+        let index = min(max(currentUtteranceIndex, 0), utterances.count - 1)
+        let target = utteranceStartSeconds[index] + seconds
+        var next = utteranceIndex(atEstimatedSeconds: target)
+        if seconds > 0, next <= index { next = min(index + 1, utterances.count - 1) }
+        if seconds < 0, next >= index { next = max(index - 1, 0) }
+        jumpToUtterance(at: next, autoPlay: isPlaying || hasQueuedSession)
+    }
+
+    func seek(toEstimatedSeconds seconds: Double) {
+        guard !utterances.isEmpty else { return }
+        jumpToUtterance(at: utteranceIndex(atEstimatedSeconds: seconds), autoPlay: isPlaying || hasQueuedSession)
+    }
+
+    /// The utterance playing at `seconds` on the estimated timeline (binary search over start times).
+    private func utteranceIndex(atEstimatedSeconds seconds: Double) -> Int {
+        guard !utterances.isEmpty else { return 0 }
+        var lo = 0, hi = utterances.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if utteranceStartSeconds[mid] <= seconds { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+
+    /// The paper's cover (rendered first page or EPUB cover) as lock-screen and Control Center artwork.
+    private func loadNowPlayingArtwork() {
+        nowPlayingArtwork = nil
+        guard let paper, let libraryStore else { return }
+        let folder = libraryStore.paperDirectory(for: paper.id)
+        let candidates = [paper.coverImagePath, "cover.jpg", "cover.png"].compactMap { $0 }
+        guard let url = candidates.map({ folder.appendingPathComponent($0) })
+                .first(where: { FileManager.default.fileExists(atPath: $0.path) }),
+              let image = UIImage(contentsOfFile: url.path) else { return }
+        nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 
     // MARK: - Persistence & Helpers
