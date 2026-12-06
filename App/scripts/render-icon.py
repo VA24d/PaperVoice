@@ -1,108 +1,175 @@
 #!/usr/bin/env python3
-"""Renders the PaperVoice app icon (light, dark and tinted) from one vector template.
+"""Builds the PaperVoice app icon: a page with a waveform cut through it, on a teal gradient.
 
 Usage: make icon   (or python3 App/scripts/render-icon.py)
 Needs rsvg-convert (brew install librsvg). Writes:
-  App/Resources/Icon/AppIcon-{light,dark,tinted}.svg   vector sources
-  App/Resources/Assets.xcassets/AppIcon.appiconset/     1024 px PNGs for Xcode
-  docs/images/icon-{light,dark}.png                     256 px copies for the README
+  App/Resources/AppIcon.icon/                        Icon Composer bundle (icon.json + Assets/glyph.svg).
+                                                     iOS 26 renders it with Liquid Glass in the default,
+                                                     dark, clear and tinted styles. Open it in Icon
+                                                     Composer (Xcode > Open Developer Tool) to tweak.
+  App/Resources/Assets.xcassets/AppIcon.appiconset/  flat light, dark and tinted PNGs of the same design
+  App/Resources/Icon/AppIcon-*.svg                   the flat SVG sources of those PNGs
+  docs/images/icon-{light,dark}.png                  256 px copies for the README and the AltStore source
 """
+import json
 import pathlib
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SRC = ROOT / "App/Resources/Icon"
+ICON_BUNDLE = ROOT / "App/Resources/AppIcon.icon"
 ICONSET = ROOT / "App/Resources/Assets.xcassets/AppIcon.appiconset"
+FLAT = ROOT / "App/Resources/Icon"
 DOCS = ROOT / "docs/images"
 
-# Each variant: background gradient stops, page colours, text-line colour, wave gradient, glow.
-VARIANTS = {
-    "light": dict(
-        bg=[("0", "#6D5BFF"), ("0.55", "#3B82F6"), ("1", "#14C2CF")],
-        halo="#FFFFFF", halo_opacity="0.22",
-        page_top="#FFFFFF", page_bottom="#EEF2FF", fold="#D9E0FF",
-        line="#5B6B9A",
-        wave=[("0", "#FFE27A"), ("1", "#FF8A5C")],
-        glow="#FFC46B", glow_opacity="0.55", shadow_opacity="0.28",
-    ),
-    "dark": dict(
-        bg=[("0", "#1A1440"), ("0.6", "#0E1A3A"), ("1", "#062A33")],
-        halo="#6D5BFF", halo_opacity="0.35",
-        page_top="#E9ECF8", page_bottom="#C9D0EA", fold="#A9B3DA",
-        line="#47527A",
-        wave=[("0", "#7CF0FF"), ("0.5", "#8FA8FF"), ("1", "#FFB86B")],
-        glow="#7CC8FF", glow_opacity="0.6", shadow_opacity="0.5",
-    ),
-    # Tinted icons are luminance only: the system multiplies them by the user's tint colour.
-    "tinted": dict(
-        bg=[("0", "#000000"), ("1", "#000000")],
-        halo="#FFFFFF", halo_opacity="0.0",
-        page_top="#BDBDBD", page_bottom="#9E9E9E", fold="#7A7A7A",
-        line="#3A3A3A",
-        wave=[("0", "#FFFFFF"), ("1", "#E6E6E6")],
-        glow="#FFFFFF", glow_opacity="0.25", shadow_opacity="0.0",
-    ),
+TEAL = (0.055, 0.604, 0.655)  # #0E9AA7, the base colour Icon Composer builds its gradient from
+
+# Three layers on a 1024 canvas, back to front: a tilted page behind (the stack), the front page,
+# and the waveform as raised bars on the page. Each is a separate Liquid Glass layer.
+PAGE_W, PAGE_H, PAGE_R = 470, 640, 72
+PAGE_X, PAGE_Y = 512 - PAGE_W / 2 + 18, 512 - PAGE_H / 2 + 10
+BACK_TILT, BACK_SHIFT = -9, (-58, -26)
+BARS = [(-150, 100), (-100, 200), (-50, 300), (0, 390), (50, 280), (100, 180), (150, 90)]
+BAR_W = 34
+
+
+def page_path(x=None, y=None):
+    x = PAGE_X if x is None else x
+    y = PAGE_Y if y is None else y
+    w, h, r = PAGE_W, PAGE_H, PAGE_R
+    return (f"M{x + r} {y} h{w - 2 * r} a{r} {r} 0 0 1 {r} {r} v{h - 2 * r} a{r} {r} 0 0 1 {-r} {r} "
+            f"h{-(w - 2 * r)} a{r} {r} 0 0 1 {-r} {-r} v{-(h - 2 * r)} a{r} {r} 0 0 1 {r} {-r} z")
+
+
+def back_transform():
+    cx, cy = PAGE_X + PAGE_W / 2, PAGE_Y + PAGE_H / 2
+    return f"translate({BACK_SHIFT[0]} {BACK_SHIFT[1]}) rotate({BACK_TILT} {cx} {cy})"
+
+
+def bars_path():
+    cx, cy, r = PAGE_X + PAGE_W / 2, PAGE_Y + PAGE_H / 2, BAR_W / 2
+    return "".join(
+        f"M{cx + dx - r} {cy - h / 2 + r} a{r} {r} 0 0 1 {BAR_W} 0 v{h - BAR_W} a{r} {r} 0 0 1 {-BAR_W} 0 z"
+        for dx, h in BARS
+    )
+
+
+def bar_highlights():
+    """A thin specular streak down the left of each bar, like light on a glass rod."""
+    cx, cy = PAGE_X + PAGE_W / 2, PAGE_Y + PAGE_H / 2
+    return "".join(
+        f'<rect x="{cx + dx - BAR_W / 2 + 6}" y="{cy - h / 2 + 12}" width="9" height="{max(h - 24, 9)}" rx="4.5" '
+        f'fill="#FFFFFF" opacity="0.45"/>'
+        for dx, h in BARS
+    )
+
+
+def layer_svg(body):
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">\n'
+            f'  {body}\n</svg>\n')
+
+
+LAYERS = {
+    "back.svg": layer_svg(f'<path fill="#FFFFFF" transform="{back_transform()}" d="{page_path()}"/>'),
+    "page.svg": layer_svg(f'<path fill="#FFFFFF" d="{page_path()}"/>'),
+    "wave.svg": layer_svg(f'<path fill="#0E9AA7" d="{bars_path()}"/>'),
 }
 
-# Sound-wave bars: (centre x, height). Page sits left of centre so page + waves read as one mark.
-BARS = [(640, 120), (706, 230), (772, 340), (838, 210), (904, 110)]
-WAVE_CY = 512
+
+def srgb(rgb, a=1.0):
+    return "srgb:" + ",".join(f"{c:.5f}" for c in (*rgb, a))
 
 
-def stops(pairs):
-    return "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in pairs)
+GRAY_DARK = (0.80, 0.84, 0.86)
+TEAL_BRIGHT = (0.27, 0.85, 0.86)
+
+# Groups are listed front to back, as in Icon Composer's sidebar.
+ICON_JSON = {
+    "fill": {"automatic-gradient": srgb(TEAL)},
+    "groups": [
+        {
+            "name": "waveform",
+            "layers": [{"image-name": "wave.svg", "name": "wave", "glass": True,
+                        "fill": {"automatic-gradient": srgb(TEAL)},
+                        "fill-specializations": [{"appearance": "dark", "value": {"automatic-gradient": srgb(TEAL_BRIGHT)}}]}],
+            "shadow": {"kind": "layer-color", "opacity": 0.6},
+            "specular": True,
+            "translucency": {"enabled": False, "value": 0.0},
+        },
+        {
+            "name": "pages",
+            "layers": [
+                {"image-name": "page.svg", "name": "page", "glass": True,
+                 "fill-specializations": [{"appearance": "dark", "value": {"solid": srgb(GRAY_DARK)}}]},
+                {"image-name": "back.svg", "name": "back", "glass": True, "opacity": 0.55},
+            ],
+            "shadow": {"kind": "neutral", "opacity": 0.55},
+            "specular": True,
+            "translucency": {"enabled": True, "value": 0.35},
+        },
+    ],
+    "supported-platforms": {"circles": ["watchOS"], "squares": "shared"},
+}
+
+# Flat renders imitate the glass: (background top, bottom, page top, page bottom, bar top, bar bottom).
+FLAT_VARIANTS = {
+    "light": ("#4ED6D8", "#08889A", "#FFFFFF", "#DDF3F5", "#2CC3CB", "#08808F"),
+    "dark": ("#2C2C30", "#121214", "#E9F1F3", "#AFC3C8", "#6FE6E6", "#139FAB"),
+    "tinted": ("#000000", "#000000", "#E0E0E0", "#9A9A9A", "#5A5A5A", "#2E2E2E"),
+}
 
 
-def svg(v):
-    bars = "".join(
-        f'<rect x="{x - 24}" y="{WAVE_CY - h / 2}" width="48" height="{h}" rx="24"/>' for x, h in BARS
-    )
-    lines = "".join(
-        f'<rect x="232" y="{y}" width="{w}" height="34" rx="17"/>'
-        for y, w in [(420, 250), (500, 210), (580, 250), (660, 150)]
-    )
+def flat_svg(bg_top, bg_bottom, page_top, page_bottom, bar_top, bar_bottom):
+    page, bars = page_path(), bars_path()
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">{stops(v['bg'])}</linearGradient>
-    <radialGradient id="halo" cx="0.3" cy="0.22" r="0.75">
-      <stop offset="0" stop-color="{v['halo']}" stop-opacity="{v['halo_opacity']}"/>
-      <stop offset="1" stop-color="{v['halo']}" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="{v['page_top']}"/><stop offset="1" stop-color="{v['page_bottom']}"/>
-    </linearGradient>
-    <linearGradient id="wave" x1="0" y1="0" x2="0" y2="1">{stops(v['wave'])}</linearGradient>
-    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="28"/></filter>
-    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="22"/></filter>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{bg_top}"/><stop offset="1" stop-color="{bg_bottom}"/></linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.08" r="0.7"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="{page_top}" stop-opacity="0.97"/><stop offset="1" stop-color="{page_bottom}" stop-opacity="0.9"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.95"/><stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0.15"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0.55"/></linearGradient>
+    <linearGradient id="spec" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.75"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{bar_top}"/><stop offset="1" stop-color="{bar_bottom}"/></linearGradient>
+    <clipPath id="pageclip"><path d="{page}"/></clipPath>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="22"/></filter>
+    <filter id="tight" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="7"/></filter>
   </defs>
   <rect width="1024" height="1024" fill="url(#bg)"/>
-  <rect width="1024" height="1024" fill="url(#halo)"/>
-  <g transform="translate(-35 0)">
-  <path d="M206 236 h258 l126 126 v436 a40 40 0 0 1 -40 40 h-344 a40 40 0 0 1 -40 -40 v-522 a40 40 0 0 1 40 -40 z"
-        fill="#000" opacity="{v['shadow_opacity']}" filter="url(#shadow)" transform="translate(0 24)"/>
-  <path d="M206 220 h258 l126 126 v436 a40 40 0 0 1 -40 40 h-344 a40 40 0 0 1 -40 -40 v-522 a40 40 0 0 1 40 -40 z" fill="url(#page)"/>
-  <path d="M464 220 v94 a32 32 0 0 0 32 32 h94 z" fill="{v['fold']}"/>
-  <g fill="{v['line']}">{lines}</g>
-  <g fill="{v['glow']}" opacity="{v['glow_opacity']}" filter="url(#blur)">{bars}</g>
-  <g fill="url(#wave)">{bars}</g>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <g transform="{back_transform()}">
+    <path d="{page}" fill="#000000" opacity="0.18" filter="url(#soft)" transform="translate(0 18)"/>
+    <path d="{page}" fill="#FFFFFF" fill-opacity="0.38"/>
+    <path d="{page}" fill="none" stroke="url(#rim)" stroke-width="5" opacity="0.8"/>
   </g>
+  <path d="{page}" fill="#00313A" opacity="0.30" filter="url(#soft)" transform="translate(0 26)"/>
+  <path d="{page}" fill="url(#page)"/>
+  <g clip-path="url(#pageclip)">
+    <ellipse cx="{PAGE_X + PAGE_W * 0.35}" cy="{PAGE_Y - 40}" rx="{PAGE_W * 0.75}" ry="150" fill="url(#spec)" opacity="0.55"/>
+  </g>
+  <path d="{page}" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  <path d="{bars}" fill="#00313A" opacity="0.35" filter="url(#tight)" transform="translate(0 10)"/>
+  <path d="{bars}" fill="url(#bar)"/>
+  {bar_highlights()}
 </svg>
 """
 
 
 def main():
-    SRC.mkdir(parents=True, exist_ok=True)
+    (ICON_BUNDLE / "Assets").mkdir(parents=True, exist_ok=True)
+    for stale in (ICON_BUNDLE / "Assets").glob("*.svg"):
+        stale.unlink()
+    for name, body in LAYERS.items():
+        (ICON_BUNDLE / "Assets" / name).write_text(body)
+    (ICON_BUNDLE / "icon.json").write_text(json.dumps(ICON_JSON, indent=2) + "\n")
+
+    FLAT.mkdir(parents=True, exist_ok=True)
     DOCS.mkdir(parents=True, exist_ok=True)
-    names = {"light": "AppIcon.png", "dark": "AppIcon-Dark.png", "tinted": "AppIcon-Tinted.png"}
-    for name, v in VARIANTS.items():
-        path = SRC / f"AppIcon-{name}.svg"
-        path.write_text(svg(v))
-        subprocess.run(["rsvg-convert", "-w", "1024", "-h", "1024", str(path),
-                        "-o", str(ICONSET / names[name])], check=True)
+    pngs = {"light": "AppIcon.png", "dark": "AppIcon-Dark.png", "tinted": "AppIcon-Tinted.png"}
+    for name, colors in FLAT_VARIANTS.items():
+        svg = FLAT / f"AppIcon-{name}.svg"
+        svg.write_text(flat_svg(*colors))
+        subprocess.run(["rsvg-convert", "-w", "1024", "-h", "1024", str(svg), "-o", str(ICONSET / pngs[name])], check=True)
         if name != "tinted":
-            subprocess.run(["rsvg-convert", "-w", "256", "-h", "256", str(path),
-                            "-o", str(DOCS / f"icon-{name}.png")], check=True)
-    print("rendered", ", ".join(names.values()))
+            subprocess.run(["rsvg-convert", "-w", "256", "-h", "256", str(svg), "-o", str(DOCS / f"icon-{name}.png")], check=True)
+    print("wrote AppIcon.icon and", ", ".join(pngs.values()))
 
 
 if __name__ == "__main__":

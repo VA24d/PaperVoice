@@ -63,7 +63,7 @@ A free account signs the app for 7 days. `make auto-deploy-install` adds a Launc
 | `make icon` | Render the app icon from `App/scripts/render-icon.py` |
 | `swift test --parallel` | Run the package tests |
 
-The app icon is drawn in code. `make icon` writes the light, dark and tinted SVGs to `App/Resources/Icon/`, the 1024 px PNGs to the asset catalog and small copies to `docs/images/`. Change colours in the `VARIANTS` table at the top of the script.
+The app icon is an Icon Composer file, `App/Resources/AppIcon.icon`, with three glass layers: a tilted page behind, the front page, and the waveform. iOS 26 renders it with Liquid Glass in the default, dark, clear and tinted styles. `make icon` regenerates it from `App/scripts/render-icon.py`, along with flat PNGs for the asset catalog, the README and the SideStore source. To fine-tune the glass, open the `.icon` file in Icon Composer (Xcode > Open Developer Tool).
 
 ### Layout
 
