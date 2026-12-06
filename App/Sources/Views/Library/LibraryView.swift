@@ -889,20 +889,47 @@ struct LibraryView: View {
         }
     }
 
+    /// The shelf this view shows (iPhone tab or iPad sidebar item), if any.
+    private var visibleShelf: Shelf? {
+        if let compactShelf, !isEmbeddedInSplitView { return compactShelf }
+        switch libraryFilter {
+        case .papers: return .paper
+        case .books: return .book
+        default: return nil
+        }
+    }
+
     private var emptyStateView: some View {
-        ContentUnavailableView {
-            Label(
-                libraryStore.papers.isEmpty ? "No Papers Yet" : "No Matching Papers",
-                systemImage: "books.vertical"
-            )
-        } description: {
-            if libraryStore.papers.isEmpty {
-                Text("Import scientific PDFs, EPUBs, or .papervoice packages from Files, or share a document into PaperVoice.")
+        let searching = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let noun = visibleShelf == .book ? "Books" : (visibleShelf == .paper ? "Papers" : "Items")
+        return ContentUnavailableView {
+            if searching {
+                Label("No Results for \u{201C}\(searchQuery)\u{201D}", systemImage: "magnifyingglass")
+            } else if activeCollectionID != nil {
+                Label("No \(noun) in This Collection", systemImage: "rectangle.stack")
+            } else if libraryFilter == .finished {
+                Label("Nothing Finished Yet", systemImage: "checkmark.circle")
+            } else if libraryFilter == .continueReading {
+                Label("Nothing in Progress", systemImage: "book")
             } else {
-                Text("Try clearing your search or collection filter.")
+                Label("No \(noun) Yet", systemImage: visibleShelf == .book ? "books.vertical" : "doc.text")
+            }
+        } description: {
+            if searching {
+                Text("Check the spelling or try a different search.")
+            } else if activeCollectionID != nil {
+                Text("Add items to this collection from their context menu.")
+            } else if libraryFilter == .finished {
+                Text("Papers and books you finish appear here.")
+            } else if libraryFilter == .continueReading {
+                Text("Papers and books you start reading appear here.")
+            } else if visibleShelf == .book {
+                Text("Import EPUB books or PDF books from Files. Long PDFs without an abstract are shelved here automatically.")
+            } else {
+                Text("Import PDFs or arXiv papers from Files, or share a document into PaperVoice.")
             }
         } actions: {
-            if libraryStore.papers.isEmpty {
+            if !searching && activeCollectionID == nil && libraryFilter != .finished && libraryFilter != .continueReading {
                 Button("Import Documents") {
                     showingFileImporter = true
                 }
