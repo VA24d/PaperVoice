@@ -16,14 +16,29 @@ struct ContinueShelfView<MenuContent: View>: View {
     let isPlaybackActive: Bool
     let livePlaybackFraction: Double?
     var horizontalPadding: CGFloat? = nil
+    var maxCardWidth: CGFloat? = nil
     let onOpen: (Paper) -> Void
     let onResume: (Paper) -> Void
     @ViewBuilder let contextMenu: (Paper) -> MenuContent
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var effectivePadding: CGFloat {
         horizontalPadding ?? (horizontalSizeClass == .regular ? 24 : 16)
+    }
+
+    private var cardWidth: CGFloat {
+        let base: CGFloat
+        if dynamicTypeSize.isAccessibilitySize {
+            base = horizontalSizeClass == .regular ? 380 : 320
+        } else {
+            base = horizontalSizeClass == .regular ? 364 : 304
+        }
+        if let maxCardWidth {
+            return min(base, maxCardWidth)
+        }
+        return base
     }
 
     var body: some View {
@@ -52,10 +67,13 @@ struct ContinueShelfView<MenuContent: View>: View {
                             progressFraction: effectiveFraction,
                             lastOpened: item.lastOpened,
                             isCurrentlyPlaying: isCurrentlyPlaying,
-                            cardWidth: horizontalSizeClass == .regular ? 364 : 304,
+                            cardWidth: cardWidth,
                             onOpen: { onOpen(item.paper) },
                             onResume: { onResume(item.paper) }
                         )
+                        .onDrag {
+                            PaperDragConstants.makeItemProvider(for: item.paper)
+                        }
                         .contextMenu {
                             contextMenu(item.paper)
                         }
@@ -86,6 +104,7 @@ private struct ContinueCardView: View {
     let onResume: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var tintColor: Color {
         entry.dominantColor?.color ?? .accentColor
@@ -146,8 +165,11 @@ private struct ContinueCardView: View {
                             .font(.system(size: 36))
                             .symbolRenderingMode(.palette)
                             .foregroundStyle(.white, tintColor)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .accessibilityLabel(isCurrentlyPlaying ? "Pause \(paper.title)" : "Resume listening to \(paper.title)")
                 }
 
@@ -155,16 +177,26 @@ private struct ContinueCardView: View {
                     ProgressView(value: progressFraction)
                         .tint(tintColor)
 
-                    HStack(spacing: 6) {
-                        Text(statusSummaryText)
-                            .lineLimit(1)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(statusSummaryText)
+                                .lineLimit(2)
+                            SourceBadgeView(source: paper.source, compact: true)
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    } else {
+                        HStack(spacing: 6) {
+                            Text(statusSummaryText)
+                                .lineLimit(1)
 
-                        Spacer(minLength: 4)
+                            Spacer(minLength: 4)
 
-                        SourceBadgeView(source: paper.source, compact: true)
+                            SourceBadgeView(source: paper.source, compact: true)
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
                 }
             }
             .padding(14)
@@ -186,10 +218,15 @@ private struct ContinueCardView: View {
             y: 4
         )
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .hoverEffect(.lift)
         .onTapGesture(perform: onOpen)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(paper.title), \(statusSummaryText)")
         .accessibilityHint("Opens paper reader")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: isCurrentlyPlaying ? "Pause" : "Resume Listening") {
+            onResume()
+        }
     }
 
     @ViewBuilder

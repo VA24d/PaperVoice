@@ -9,10 +9,13 @@ struct PaperDetailSheet: View {
     let onRead: () -> Void
     let onListen: () -> Void
     let onManageCollections: () -> Void
+    var onOpenInNewWindow: (() -> Void)? = nil
     let onDelete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
 
     private var entry: CoverEntry {
         coverService.entry(for: paper.id)
@@ -88,6 +91,10 @@ struct PaperDetailSheet: View {
                 )
             }
         }
+        .onKeyPress(.escape) {
+            dismiss()
+            return .handled
+        }
     }
 
     private var heroHeader: some View {
@@ -135,7 +142,7 @@ struct PaperDetailSheet: View {
                     Text("Added \(paper.importedAt.formatted(date: .abbreviated, time: .omitted))")
                 }
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity)
@@ -153,35 +160,50 @@ struct PaperDetailSheet: View {
     }
 
     private var actionButtons: some View {
-        HStack(spacing: 12) {
-            Button {
-                dismiss()
-                onRead()
-            } label: {
-                Label("Read", systemImage: "book.pages")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                readButton
+                listenButton
             }
-            .buttonStyle(.borderedProminent)
-            .tint(tintColor)
+            VStack(spacing: 10) {
+                readButton
+                listenButton
+            }
+        }
+        .padding(.horizontal, 16)
+    }
 
-            Button {
-                dismiss()
-                onListen()
-            } label: {
-                Label(
-                    isCurrentlyPlaying ? "Pause" : (progressFraction > 0 ? "Resume" : "Listen"),
-                    systemImage: isCurrentlyPlaying ? "pause.fill" : "play.fill"
-                )
+    private var readButton: some View {
+        Button {
+            dismiss()
+            onRead()
+        } label: {
+            Label("Read", systemImage: "book.pages")
                 .font(.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-            }
-            .buttonStyle(.bordered)
-            .tint(tintColor)
         }
-        .padding(.horizontal, 16)
+        .buttonStyle(.borderedProminent)
+        .tint(tintColor)
+        .hoverEffect(.highlight)
+    }
+
+    private var listenButton: some View {
+        Button {
+            dismiss()
+            onListen()
+        } label: {
+            Label(
+                isCurrentlyPlaying ? "Pause" : (progressFraction > 0 ? "Resume" : "Listen"),
+                systemImage: isCurrentlyPlaying ? "pause.fill" : "play.fill"
+            )
+            .font(.headline)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+        }
+        .buttonStyle(.bordered)
+        .tint(tintColor)
+        .hoverEffect(.highlight)
     }
 
     private var progressSection: some View {
@@ -216,7 +238,10 @@ struct PaperDetailSheet: View {
             ("Audio", metrics.estimatedMinutes > 0 ? "~\(metrics.estimatedMinutes)m" : "—", "headphones")
         ]
 
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 10)], spacing: 10) {
+        return LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 130 : 82), spacing: 10)],
+            spacing: 10
+        ) {
             ForEach(items, id: \.0) { label, value, icon in
                 VStack(spacing: 4) {
                     Image(systemName: icon)
@@ -333,13 +358,30 @@ struct PaperDetailSheet: View {
 
     private var secondaryActionsSection: some View {
         VStack(spacing: 0) {
+            if supportsMultipleWindows, let onOpenInNewWindow {
+                Button {
+                    dismiss()
+                    onOpenInNewWindow()
+                } label: {
+                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .contentShape(Rectangle())
+                }
+                .hoverEffect(.highlight)
+
+                Divider().padding(.leading, 44)
+            }
+
             Button {
                 onManageCollections()
             } label: {
                 Label("Manage Collections…", systemImage: "tag")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
+                    .contentShape(Rectangle())
             }
+            .hoverEffect(.highlight)
 
             Divider().padding(.leading, 44)
 
@@ -353,7 +395,9 @@ struct PaperDetailSheet: View {
                 Label("Share .papervoice", systemImage: "square.and.arrow.up")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
+                    .contentShape(Rectangle())
             }
+            .hoverEffect(.highlight)
 
             if hasOriginalPDF {
                 Divider().padding(.leading, 44)
@@ -368,8 +412,10 @@ struct PaperDetailSheet: View {
                     Label(altLabel, systemImage: "arrow.triangle.2.circlepath")
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(14)
+                        .contentShape(Rectangle())
                 }
                 .disabled(libraryStore.isImporting)
+                .hoverEffect(.highlight)
             }
 
             Divider().padding(.leading, 44)
@@ -381,7 +427,9 @@ struct PaperDetailSheet: View {
                 Label("Delete Paper", systemImage: "trash")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
+                    .contentShape(Rectangle())
             }
+            .hoverEffect(.highlight)
         }
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -441,7 +489,7 @@ struct PaperContextPreview: View {
                             }
                         }
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     }
                 }
             }

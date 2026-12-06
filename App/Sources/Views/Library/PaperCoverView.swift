@@ -164,6 +164,8 @@ struct SourceBadgeView: View {
     let source: ImportSource
     var compact: Bool = false
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         HStack(spacing: 3) {
             if !compact {
@@ -176,9 +178,9 @@ struct SourceBadgeView: View {
         .padding(.horizontal, compact ? 6 : 7)
         .padding(.vertical, 2.5)
         .background(
-            Capsule().fill(source.badgeColor.opacity(0.14))
+            Capsule().fill(source.badgeBackgroundColor(for: colorScheme))
         )
-        .foregroundStyle(source.badgeColor)
+        .foregroundStyle(source.badgeForegroundColor(for: colorScheme))
     }
 }
 
@@ -205,5 +207,20 @@ extension ImportSource {
         case .pdfOnDevice: .orange
         case .epub: .teal
         }
+    }
+
+    func badgeForegroundColor(for colorScheme: ColorScheme) -> Color {
+        switch self {
+        case .arxivHTML:
+            return .accentColor
+        case .pdfOnDevice:
+            return colorScheme == .dark ? .orange : Color(red: 0.72, green: 0.34, blue: 0.0)
+        case .epub:
+            return colorScheme == .dark ? .teal : Color(red: 0.0, green: 0.44, blue: 0.47)
+        }
+    }
+
+    func badgeBackgroundColor(for colorScheme: ColorScheme) -> Color {
+        badgeColor.opacity(colorScheme == .dark ? 0.20 : 0.14)
     }
 }

@@ -1,0 +1,332 @@
+import PaperModel
+import SwiftUI
+
+struct MainWindowRootView: View {
+    @Bindable var libraryStore: LibraryStore
+    @Bindable var engineManager: SpeechEngineManager
+    @Bindable var playback: PlaybackController
+    @Bindable var syncService: SyncService
+    let performInitialLaunchIfNeeded: @MainActor (@escaping @MainActor (Paper, Bool) -> Void) -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var navigationPath: [PaperNavigationTarget] = []
+    @State private var sidebarSelection: SidebarDestination? = .all
+    @State private var selectedPaperID: UUID?
+    @State private var autoPlayPaperID: UUID?
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var preferredCompactColumn: NavigationSplitViewColumn = .content
+
+    @State private var showingSettings = false
+    @State private var showingNewCollectionAlert = false
+    @State private var newCollectionName = ""
+    @State private var renameTargetCollection: PaperCollection?
+    @State private var renameCollectionText = ""
+    @State private var externalImportTrigger = false
+    @State private var externalSearchTrigger = false
+    @State private var externalDismissSheetTrigger = false
+    @State private var hasActiveLibrarySheet = false
+
+    @AppStorage("libraryLayoutMode") private var layoutModeRaw: String = LibraryLayoutMode.grid.rawValue
+
+    private var currentLayoutMode: LibraryLayoutMode {
+        LibraryLayoutMode(rawValue: layoutModeRaw) ?? .grid
+    }
+
+    private var activeLibraryFilter: LibraryFilter {
+        sidebarSelection?.libraryFilter ?? .all
+    }
+
+    private var selectedPaper: Paper? {
+        guard let selectedPaperID else { return nil }
+        return libraryStore.papers.first(where: { $0.id == selectedPaperID })
+    }
+
+    var body: some View {
+        Group {
+            if horizontalSizeClass == .regular {
+                regularSplitShell
+            } else {
+                compactStackShell
+            }
+        }
+        .sheet(isPresented: $showingSettings) {
+            NavigationStack {
+                SettingsView(
+                    engineManager: engineManager,
+                    playback: playback,
+                    libraryStore: libraryStore,
+                    syncService: syncService
+                )
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { showingSettings = false }
+                    }
+                }
+            }
+            .onKeyPress(.escape) {
+                showingSettings = false
+                return .handled
+            }
+        }
+        .alert("New Collection", isPresented: $showingNewCollectionAlert) {
+            TextField("e.g. Security, Transformers", text: $newCollectionName)
+            Button("Create") {
+                if let created = libraryStore.createCollection(name: newCollectionName) {
+                    sidebarSelection = .collection(created.id)
+                }
+                newCollectionName = ""
+            }
+            Button("Cancel", role: .cancel) {
+                newCollectionName = ""
+            }
+        }
+        .alert("Rename Collection", isPresented: Binding(
+            get: { renameTargetCollection != nil },
+            set: { if !$0 { renameTargetCollection = nil } }
+        )) {
+            TextField("Collection name", text: $renameCollectionText)
+            Button("Save") {
+                if let col = renameTargetCollection {
+                    libraryStore.renameCollection(col.id, to: renameCollectionText)
+                }
+                renameTargetCollection = nil
+            }
+            Button("Cancel", role: .cancel) {
+                renameTargetCollection = nil
+            }
+        }
+        .onChange(of: horizontalSizeClass) { oldSize, newSize in
+            syncNavigationForSizeClassChange(from: oldSize, to: newSize)
+        }
+        .onChange(of: libraryStore.papers) { _, papers in
+            if let id = selectedPaperID, !papers.contains(where: { $0.id == id }) {
+                selectedPaperID = nil
+                autoPlayPaperID = nil
+            }
+        }
+        .onContinueUserActivity(PaperDragConstants.openPaperActivityType) { activity in
+            if let paperID = PaperDragConstants.extractPaperID(from: activity) {
+                openPaperInCurrentWindow(paperID: paperID, autoPlay: false)
+            }
+        }
+        .focusedSceneValue(\.windowCommandActions, WindowCommandActions(
+            openImporter: {
+                externalImportTrigger.toggle()
+            },
+            focusSearch: {
+                if sidebarSelection == .highlightsAndNotes {
+                    sidebarSelection = .all
+                }
+                externalSearchTrigger.toggle()
+            },
+            setLayoutMode: { mode in
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                    layoutModeRaw = mode.rawValue
+                }
+            },
+            currentLayoutMode: currentLayoutMode,
+            hasActiveSheet: showingSettings || hasActiveLibrarySheet,
+            dismissActiveSheet: {
+                if showingSettings {
+                    showingSettings = false
+                    return true
+                }
+                if hasActiveLibrarySheet {
+                    externalDismissSheetTrigger.toggle()
+                    return true
+                }
+                return false
+            },
+            openSelectedInNewWindow: openSelectedInNewWindowAction
+        ))
+        .task {
+            performInitialLaunchIfNeeded { paper, autoPlay in
+                openPaperInCurrentWindow(paperID: paper.id, autoPlay: autoPlay)
+            }
+        }
+    }
+
+    // MARK: - iPhone / Compact Layout
+
+    private var compactStackShell: some View {
+        NavigationStack(path: $navigationPath) {
+            LibraryView(
+                libraryStore: libraryStore,
+                engineManager: engineManager,
+                playback: playback,
+                syncService: syncService,
+                navigationPath: $navigationPath,
+                externalImportTrigger: $externalImportTrigger,
+                externalSearchTrigger: $externalSearchTrigger,
+                externalDismissSheetTrigger: $externalDismissSheetTrigger,
+                hasActiveSheet: $hasActiveLibrarySheet
+            )
+            .navigationDestination(for: PaperNavigationTarget.self) { target in
+                if let paper = libraryStore.papers.first(where: { $0.id == target.paperID }) {
+                    ReaderView(
+                        paper: paper,
+                        autoStartPlayback: target.autoPlay,
+                        libraryStore: libraryStore,
+                        engineManager: engineManager,
+                        playback: playback
+                    )
+                    .id(paper.id)
+                } else {
+                    ContentUnavailableView(
+                        "Paper Unavailable",
+                        systemImage: "doc.questionmark",
+                        description: Text("This paper may have been deleted.")
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - iPad / Regular Split Layout
+
+    private var regularSplitShell: some View {
+        NavigationSplitView(
+            columnVisibility: $columnVisibility,
+            preferredCompactColumn: $preferredCompactColumn
+        ) {
+            LibrarySidebarView(
+                libraryStore: libraryStore,
+                selection: $sidebarSelection,
+                showingSettings: $showingSettings,
+                showingNewCollectionAlert: $showingNewCollectionAlert,
+                onRenameCollection: { col in
+                    renameTargetCollection = col
+                    renameCollectionText = col.name
+                },
+                onImportRequested: {
+                    externalImportTrigger.toggle()
+                }
+            )
+            .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 300)
+        } content: {
+            Group {
+                if sidebarSelection == .highlightsAndNotes {
+                    HighlightsNotesContentPlaceholderView()
+                } else {
+                    LibraryView(
+                        libraryStore: libraryStore,
+                        engineManager: engineManager,
+                        playback: playback,
+                        syncService: syncService,
+                        navigationPath: $navigationPath,
+                        libraryFilter: activeLibraryFilter,
+                        selectedPaperID: $selectedPaperID,
+                        isEmbeddedInSplitView: true,
+                        onOpenPaperInSplit: { paper, autoPlay in
+                            autoPlayPaperID = autoPlay ? paper.id : nil
+                            selectedPaperID = paper.id
+                        },
+                        externalImportTrigger: $externalImportTrigger,
+                        externalSearchTrigger: $externalSearchTrigger,
+                        externalDismissSheetTrigger: $externalDismissSheetTrigger,
+                        hasActiveSheet: $hasActiveLibrarySheet
+                    )
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
+        } detail: {
+            Group {
+                if sidebarSelection == .highlightsAndNotes {
+                    HighlightsNotesPlaceholderView(playback: playback) {
+                        sidebarSelection = .all
+                    }
+                } else if let paper = selectedPaper {
+                    ReaderView(
+                        paper: paper,
+                        autoStartPlayback: autoPlayPaperID == paper.id,
+                        libraryStore: libraryStore,
+                        engineManager: engineManager,
+                        playback: playback
+                    )
+                    .id(paper.id)
+                } else {
+                    NoPaperSelectedDetailView(
+                        playback: playback,
+                        hasAnyPapers: !libraryStore.papers.isEmpty,
+                        onImport: { externalImportTrigger.toggle() }
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private var openSelectedInNewWindowAction: (() -> Void)? {
+        guard supportsMultipleWindows, let paperID = selectedPaper?.id else { return nil }
+        return {
+            openWindow(id: "paper-reader", value: paperID)
+        }
+    }
+
+    private func openPaperInCurrentWindow(paperID: UUID, autoPlay: Bool) {
+        if sidebarSelection == .highlightsAndNotes {
+            sidebarSelection = .all
+        }
+        autoPlayPaperID = autoPlay ? paperID : nil
+        selectedPaperID = paperID
+        if horizontalSizeClass == .compact {
+            navigationPath = [PaperNavigationTarget(paperID: paperID, autoPlay: autoPlay)]
+        }
+    }
+
+    private func syncNavigationForSizeClassChange(from oldSize: UserInterfaceSizeClass?, to newSize: UserInterfaceSizeClass?) {
+        guard oldSize != newSize else { return }
+        if oldSize == .regular && newSize == .compact {
+            if sidebarSelection != .highlightsAndNotes,
+               let paperID = selectedPaperID,
+               navigationPath.last?.paperID != paperID {
+                navigationPath = [PaperNavigationTarget(paperID: paperID, autoPlay: false)]
+            }
+        } else if oldSize == .compact && newSize == .regular {
+            if let top = navigationPath.last {
+                selectedPaperID = top.paperID
+                autoPlayPaperID = nil
+            }
+        }
+    }
+}
+
+private struct NoPaperSelectedDetailView: View {
+    @Bindable var playback: PlaybackController
+    let hasAnyPapers: Bool
+    let onImport: () -> Void
+
+    private var showMiniPlayer: Bool {
+        playback.paper != nil && !playback.utterances.isEmpty
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ContentUnavailableView {
+                Label("Select a Paper", systemImage: "book.pages")
+            } description: {
+                if hasAnyPapers {
+                    Text("Choose a paper or book from your library to read and listen.")
+                } else {
+                    Text("Import a PDF, EPUB, or .papervoice file to get started.")
+                }
+            } actions: {
+                if !hasAnyPapers {
+                    Button("Import Documents", action: onImport)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
+
+            if showMiniPlayer {
+                MiniPlayerBar(playback: playback)
+            }
+        }
+    }
+}

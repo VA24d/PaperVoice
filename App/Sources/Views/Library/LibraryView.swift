@@ -9,13 +9,26 @@ struct LibraryView: View {
     @Bindable var syncService: SyncService
 
     @Binding var navigationPath: [PaperNavigationTarget]
+    var libraryFilter: LibraryFilter = .all
+    var selectedPaperID: Binding<UUID?>? = nil
+    var isEmbeddedInSplitView: Bool = false
+    var onOpenPaperInSplit: ((Paper, Bool) -> Void)? = nil
+    @Binding var externalImportTrigger: Bool
+    @Binding var externalSearchTrigger: Bool
+    @Binding var externalDismissSheetTrigger: Bool
+    @Binding var hasActiveSheet: Bool
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
 
     @AppStorage("libraryLayoutMode") private var layoutModeRaw: String = LibraryLayoutMode.grid.rawValue
 
     @State private var coverService = CoverService()
     @State private var searchQuery = ""
+    @State private var isSearchPresented = false
     @State private var sortOrder: LibrarySortOrder = .recentlyOpened
     @State private var selectedCollectionID: UUID?
 
@@ -28,22 +41,75 @@ struct LibraryView: View {
     @State private var renameTargetCollection: PaperCollection?
     @State private var renameCollectionText = ""
     @State private var importPickerError: String?
+    @State private var isFileDropTargeted = false
+
+    init(
+        libraryStore: LibraryStore,
+        engineManager: SpeechEngineManager,
+        playback: PlaybackController,
+        syncService: SyncService,
+        navigationPath: Binding<[PaperNavigationTarget]>,
+        libraryFilter: LibraryFilter = .all,
+        selectedPaperID: Binding<UUID?>? = nil,
+        isEmbeddedInSplitView: Bool = false,
+        onOpenPaperInSplit: ((Paper, Bool) -> Void)? = nil,
+        externalImportTrigger: Binding<Bool> = .constant(false),
+        externalSearchTrigger: Binding<Bool> = .constant(false),
+        externalDismissSheetTrigger: Binding<Bool> = .constant(false),
+        hasActiveSheet: Binding<Bool> = .constant(false)
+    ) {
+        self.libraryStore = libraryStore
+        self.engineManager = engineManager
+        self.playback = playback
+        self.syncService = syncService
+        self._navigationPath = navigationPath
+        self.libraryFilter = libraryFilter
+        self.selectedPaperID = selectedPaperID
+        self.isEmbeddedInSplitView = isEmbeddedInSplitView
+        self.onOpenPaperInSplit = onOpenPaperInSplit
+        self._externalImportTrigger = externalImportTrigger
+        self._externalSearchTrigger = externalSearchTrigger
+        self._externalDismissSheetTrigger = externalDismissSheetTrigger
+        self._hasActiveSheet = hasActiveSheet
+    }
 
     private var layoutMode: LibraryLayoutMode {
         LibraryLayoutMode(rawValue: layoutModeRaw) ?? .grid
     }
 
+    private var activeCollectionID: UUID? {
+        isEmbeddedInSplitView ? libraryFilter.collectionID : selectedCollectionID
+    }
+
     private var displayedPapers: [Paper] {
-        libraryStore.filteredPapers(
+        let base = libraryStore.filteredPapers(
             query: searchQuery,
-            collectionID: selectedCollectionID,
+            collectionID: activeCollectionID,
             sortOrder: sortOrder
         )
+        guard isEmbeddedInSplitView else { return base }
+
+        switch libraryFilter {
+        case .continueReading:
+            return base.filter { paper in
+                guard libraryStore.progress(for: paper.id) != nil else { return false }
+                return effectiveProgressFraction(for: paper) < 0.98
+            }
+        case .all, .collection:
+            return base
+        case .papers:
+            return base.filter { $0.source != .epub }
+        case .books:
+            return base.filter { $0.source == .epub }
+        case .finished:
+            return base.filter { effectiveProgressFraction(for: $0) >= 0.98 }
+        }
     }
 
     private var continueItems: [ContinueShelfItem] {
         guard searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              selectedCollectionID == nil else {
+              activeCollectionID == nil,
+              (!isEmbeddedInSplitView || libraryFilter.showsContinueShelf) else {
             return []
         }
 
@@ -81,7 +147,38 @@ struct LibraryView: View {
     }
 
     private var showMiniPlayer: Bool {
-        playback.paper != nil && !playback.utterances.isEmpty
+        !isEmbeddedInSplitView && playback.paper != nil && !playback.utterances.isEmpty
+    }
+
+    private var navigationTitleText: String {
+        guard isEmbeddedInSplitView else { return "Library" }
+        switch libraryFilter {
+        case .continueReading: return "Continue"
+        case .all: return "All Papers"
+        case .papers: return "Papers"
+        case .books: return "Books"
+        case .finished: return "Finished"
+        case .collection(let id):
+            return libraryStore.collections.first(where: { $0.id == id })?.name ?? "Collection"
+        }
+    }
+
+    private var sectionHeaderTitle: String {
+        if isEmbeddedInSplitView {
+            switch libraryFilter {
+            case .continueReading: return "In Progress"
+            case .all: return "All Papers"
+            case .papers: return "Papers"
+            case .books: return "Books"
+            case .finished: return "Finished"
+            case .collection: return navigationTitleText
+            }
+        }
+        return selectedCollectionName ?? "All Papers"
+    }
+
+    private var anySheetPresented: Bool {
+        showingSettings || detailTargetPaper != nil || collectionTargetPaper != nil
     }
 
     var body: some View {
@@ -101,8 +198,20 @@ struct LibraryView: View {
                 MiniPlayerBar(playback: playback)
             }
         }
-        .navigationTitle("Library")
-        .searchable(text: $searchQuery, prompt: "Search title, author, or text")
+        .overlay {
+            if isFileDropTargeted {
+                dropOverlayView
+            }
+        }
+        .onDrop(of: PaperDropHandler.acceptedFileTypes, isTargeted: $isFileDropTargeted) { providers in
+            PaperDropHandler.handleFileDrop(providers: providers, libraryStore: libraryStore)
+        }
+        .navigationTitle(navigationTitleText)
+        .searchable(
+            text: $searchQuery,
+            isPresented: $isSearchPresented,
+            prompt: "Search title, author, or text"
+        )
         .toolbar {
             ToolbarItemGroup(placement: .topBarLeading) {
                 Menu {
@@ -116,7 +225,7 @@ struct LibraryView: View {
                 }
 
                 Button {
-                    withAnimation(.snappy(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
                         layoutModeRaw = (layoutMode == .grid ? LibraryLayoutMode.list : .grid).rawValue
                     }
                 } label: {
@@ -140,12 +249,28 @@ struct LibraryView: View {
                     Label("Import", systemImage: "plus")
                 }
 
-                Button {
-                    showingSettings = true
-                } label: {
-                    Label("Settings", systemImage: "gearshape")
+                if !isEmbeddedInSplitView {
+                    Button {
+                        showingSettings = true
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
                 }
             }
+        }
+        .onChange(of: externalImportTrigger) { _, _ in
+            showingFileImporter = true
+        }
+        .onChange(of: externalSearchTrigger) { _, _ in
+            isSearchPresented = true
+        }
+        .onChange(of: externalDismissSheetTrigger) { _, _ in
+            showingSettings = false
+            detailTargetPaper = nil
+            collectionTargetPaper = nil
+        }
+        .onChange(of: anySheetPresented) { _, newValue in
+            hasActiveSheet = newValue
         }
         .fileImporter(
             isPresented: $showingFileImporter,
@@ -173,6 +298,10 @@ struct LibraryView: View {
                     }
                 }
             }
+            .onKeyPress(.escape) {
+                showingSettings = false
+                return .handled
+            }
         }
         .sheet(item: $detailTargetPaper) { paper in
             PaperDetailSheet(
@@ -193,6 +322,9 @@ struct LibraryView: View {
                         collectionTargetPaper = paper
                     }
                 },
+                onOpenInNewWindow: supportsMultipleWindows ? {
+                    openWindow(id: "paper-reader", value: paper.id)
+                } : nil,
                 onDelete: {
                     deletePaper(paper)
                 }
@@ -236,15 +368,20 @@ struct LibraryView: View {
     // MARK: - Grid Layout
 
     private var gridColumns: [GridItem] {
-        if horizontalSizeClass == .regular {
-            return [GridItem(.adaptive(minimum: 185, maximum: 235), spacing: 22, alignment: .top)]
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 20, alignment: .top)]
+        } else if horizontalSizeClass == .regular {
+            let minWidth: CGFloat = isEmbeddedInSplitView ? 156 : 185
+            let maxWidth: CGFloat = isEmbeddedInSplitView ? 210 : 235
+            return [GridItem(.adaptive(minimum: minWidth, maximum: maxWidth), spacing: 20, alignment: .top)]
         } else {
             return [GridItem(.adaptive(minimum: 148, maximum: 205), spacing: 16, alignment: .top)]
         }
     }
 
     private var horizontalSectionPadding: CGFloat {
-        horizontalSizeClass == .regular ? 24 : 16
+        if isEmbeddedInSplitView { return 16 }
+        return horizontalSizeClass == .regular ? 24 : 16
     }
 
     private var gridBody: some View {
@@ -260,7 +397,7 @@ struct LibraryView: View {
                         .padding(.horizontal, horizontalSectionPadding)
                 }
 
-                if !libraryStore.collections.isEmpty || !libraryStore.papers.isEmpty {
+                if !isEmbeddedInSplitView && (!libraryStore.collections.isEmpty || !libraryStore.papers.isEmpty) {
                     collectionChipsBar(horizontalPadding: horizontalSectionPadding)
                 }
 
@@ -272,6 +409,8 @@ struct LibraryView: View {
                         activePlaybackPaperID: playback.paper?.id,
                         isPlaybackActive: playback.isPlaying,
                         livePlaybackFraction: playback.utterances.isEmpty ? nil : playback.progressFraction,
+                        horizontalPadding: horizontalSectionPadding,
+                        maxCardWidth: isEmbeddedInSplitView ? 304 : nil,
                         onOpen: { paper in
                             openPaper(paper, autoPlay: false)
                         },
@@ -287,7 +426,7 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if !displayedPapers.isEmpty {
                         HStack(alignment: .firstTextBaseline) {
-                            Text(selectedCollectionName ?? "All Papers")
+                            Text(sectionHeaderTitle)
                                 .font(.title3.weight(.bold))
                                 .accessibilityAddTraits(.isHeader)
 
@@ -311,6 +450,7 @@ struct LibraryView: View {
                                 let entry = coverService.entry(for: paper.id)
                                 let fraction = effectiveProgressFraction(for: paper)
                                 let isPlaying = playback.paper?.id == paper.id && playback.isPlaying
+                                let isSelected = isEmbeddedInSplitView && selectedPaperID?.wrappedValue == paper.id
 
                                 Button {
                                     openPaper(paper, autoPlay: false)
@@ -319,10 +459,14 @@ struct LibraryView: View {
                                         paper: paper,
                                         entry: entry,
                                         progressFraction: fraction,
-                                        isPlaying: isPlaying
+                                        isPlaying: isPlaying,
+                                        isSelected: isSelected
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .onDrag {
+                                    PaperDragConstants.makeItemProvider(for: paper)
+                                }
                                 .contextMenu {
                                     paperContextMenu(for: paper)
                                 } preview: {
@@ -331,6 +475,15 @@ struct LibraryView: View {
                                         entry: entry,
                                         progressFraction: fraction
                                     )
+                                }
+                                .accessibilityAction(named: "Details") {
+                                    detailTargetPaper = paper
+                                }
+                                .accessibilityAction(named: "Collections") {
+                                    collectionTargetPaper = paper
+                                }
+                                .accessibilityAction(named: "Delete") {
+                                    deletePaper(paper)
                                 }
                                 .task(id: coverTaskID(for: paper)) {
                                     await coverService.ensureLoaded(
@@ -360,7 +513,7 @@ struct LibraryView: View {
                 }
             }
 
-            if !libraryStore.collections.isEmpty || !libraryStore.papers.isEmpty {
+            if !isEmbeddedInSplitView && (!libraryStore.collections.isEmpty || !libraryStore.papers.isEmpty) {
                 Section {
                     collectionChipsBar(horizontalPadding: 0)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
@@ -379,6 +532,7 @@ struct LibraryView: View {
                         isPlaybackActive: playback.isPlaying,
                         livePlaybackFraction: playback.utterances.isEmpty ? nil : playback.progressFraction,
                         horizontalPadding: 0,
+                        maxCardWidth: isEmbeddedInSplitView ? 292 : nil,
                         onOpen: { paper in
                             openPaper(paper, autoPlay: false)
                         },
@@ -402,11 +556,12 @@ struct LibraryView: View {
                         .listRowSeparator(.hidden)
                 }
             } else {
-                Section("\(selectedCollectionName ?? "All Papers") (\(displayedPapers.count))") {
+                Section("\(sectionHeaderTitle) (\(displayedPapers.count))") {
                     ForEach(displayedPapers) { paper in
                         let entry = coverService.entry(for: paper.id)
                         let fraction = effectiveProgressFraction(for: paper)
                         let isPlaying = playback.paper?.id == paper.id && playback.isPlaying
+                        let isSelected = isEmbeddedInSplitView && selectedPaperID?.wrappedValue == paper.id
 
                         Button {
                             openPaper(paper, autoPlay: false)
@@ -419,8 +574,16 @@ struct LibraryView: View {
                                 collections: libraryStore.collections(for: paper.id),
                                 isPlaying: isPlaying
                             )
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .listRowBackground(
+                            isSelected ? Color.accentColor.opacity(0.14) : nil
+                        )
+                        .onDrag {
+                            PaperDragConstants.makeItemProvider(for: paper)
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
                                 deletePaper(paper)
@@ -436,6 +599,15 @@ struct LibraryView: View {
                                 entry: entry,
                                 progressFraction: fraction
                             )
+                        }
+                        .accessibilityAction(named: "Details") {
+                            detailTargetPaper = paper
+                        }
+                        .accessibilityAction(named: "Collections") {
+                            collectionTargetPaper = paper
+                        }
+                        .accessibilityAction(named: "Delete") {
+                            deletePaper(paper)
                         }
                         .task(id: coverTaskID(for: paper)) {
                             await coverService.ensureLoaded(
@@ -457,6 +629,31 @@ struct LibraryView: View {
 
     // MARK: - Helpers & Subviews
 
+    private var dropOverlayView: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(.regularMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+                )
+
+            VStack(spacing: 12) {
+                Image(systemName: "square.and.arrow.down.on.square")
+                    .font(.largeTitle)
+                    .foregroundStyle(Color.accentColor)
+                Text("Drop to Import")
+                    .font(.headline)
+                Text("PDF, EPUB, or .papervoice documents")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(24)
+        }
+        .padding(16)
+        .allowsHitTesting(false)
+    }
+
     private var selectedCollectionName: String? {
         guard let selectedCollectionID else { return nil }
         return libraryStore.collections.first(where: { $0.id == selectedCollectionID })?.name
@@ -474,7 +671,13 @@ struct LibraryView: View {
     }
 
     private func openPaper(_ paper: Paper, autoPlay: Bool) {
-        navigationPath.append(PaperNavigationTarget(paperID: paper.id, autoPlay: autoPlay))
+        if isEmbeddedInSplitView, let onOpenPaperInSplit {
+            onOpenPaperInSplit(paper, autoPlay)
+        } else if isEmbeddedInSplitView, let selectedPaperID {
+            selectedPaperID.wrappedValue = paper.id
+        } else {
+            navigationPath.append(PaperNavigationTarget(paperID: paper.id, autoPlay: autoPlay))
+        }
     }
 
     private func resumeOrOpenSpeech(for paper: Paper) {
@@ -521,8 +724,11 @@ struct LibraryView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Capsule().strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
             }
             .padding(.horizontal, horizontalPadding)
         }
@@ -538,12 +744,21 @@ struct LibraryView: View {
                     Capsule().fill(isSelected ? Color.accentColor : Color(.secondarySystemFill))
                 )
                 .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 
     @ViewBuilder
     private func paperContextMenu(for paper: Paper) -> some View {
+        if supportsMultipleWindows {
+            Button("Open in New Window", systemImage: "macwindow.badge.plus") {
+                openWindow(id: "paper-reader", value: paper.id)
+            }
+        }
+
         Button("Details…", systemImage: "info.circle") {
             detailTargetPaper = paper
         }
@@ -645,6 +860,7 @@ private struct PaperGridCardView: View {
     let entry: CoverEntry
     let progressFraction: Double
     let isPlaying: Bool
+    var isSelected: Bool = false
 
     private var percentText: String {
         let pct = Int((progressFraction * 100).rounded())
@@ -663,6 +879,11 @@ private struct PaperGridCardView: View {
                 showShadow: true,
                 fixedAspect: true
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: isSelected ? 3 : 0)
+            )
+            .hoverEffect(.lift)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(paper.title)
@@ -725,54 +946,81 @@ private struct PaperRowView: View {
     let collections: [PaperCollection]
     let isPlaying: Bool
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            PaperCoverArtView(
-                paper: paper,
-                entry: entry,
-                cornerRadius: 6,
-                isPlaying: isPlaying,
-                showShadow: true,
-                fixedAspect: true
-            )
-            .frame(width: 54, height: 73)
+            if !dynamicTypeSize.isAccessibilitySize {
+                PaperCoverArtView(
+                    paper: paper,
+                    entry: entry,
+                    cornerRadius: 6,
+                    isPlaying: isPlaying,
+                    showShadow: true,
+                    fixedAspect: true
+                )
+                .frame(width: 54, height: 73)
+            }
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(paper.title)
                     .font(.headline)
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
 
                 if !paper.authors.isEmpty {
                     Text(paper.authors.prefix(4).joined(separator: ", "))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 }
 
-                HStack(spacing: 6) {
-                    SourceBadgeView(source: paper.source, compact: true)
-
-                    if let arxivID = paper.arxivID, !arxivID.isEmpty {
-                        Text("arXiv:\(arxivID)")
-                            .font(.caption2.monospaced())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            SourceBadgeView(source: paper.source, compact: true)
+                            Text(lastOpened, style: .relative)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let arxivID = paper.arxivID, !arxivID.isEmpty {
+                            Text("arXiv:\(arxivID)")
+                                .font(.caption2.monospaced())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        }
                     }
+                } else {
+                    HStack(spacing: 6) {
+                        SourceBadgeView(source: paper.source, compact: true)
+                            .fixedSize()
 
-                    ForEach(collections.prefix(2)) { col in
-                        Text(col.name)
+                        if let arxivID = paper.arxivID, !arxivID.isEmpty {
+                            Text("arXiv:\(arxivID)")
+                                .font(.caption2.monospaced())
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                        }
+
+                        ForEach(collections.prefix(2)) { col in
+                            Text(col.name)
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Text(lastOpened, style: .relative)
                             .font(.caption2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-
-                    Spacer()
-
-                    Text(lastOpened, style: .relative)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
 
                 HStack(spacing: 8) {
@@ -788,6 +1036,7 @@ private struct PaperRowView: View {
             }
         }
         .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -848,8 +1097,12 @@ private struct ImportQueueSectionView: View {
                             Image(systemName: "xmark")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .accessibilityLabel("Dismiss import status")
                     }
                 }
             }
@@ -957,6 +1210,10 @@ struct PaperCollectionsSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+        .onKeyPress(.escape) {
+            dismiss()
+            return .handled
         }
     }
 }
