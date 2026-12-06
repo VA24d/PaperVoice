@@ -22,6 +22,7 @@ CONFIG="$STATE_DIR/config"
 STATE="$STATE_DIR/state"
 LOG="$STATE_DIR/auto-deploy.log"
 CLONE="$STATE_DIR/src"
+LOCK_DIR="$STATE_DIR/lock"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -150,12 +151,11 @@ run_deploy() {
   export DEVELOPMENT_TEAM BUNDLE_ID DEVICE_ID
 
   # One run at a time (macOS has no flock): mkdir is atomic. A lock older than 2 h is stale.
-  local lock="$STATE_DIR/lock"
-  if ! mkdir "$lock" 2>/dev/null; then
-    if [[ -n "$(find "$lock" -maxdepth 0 -mmin +120 2>/dev/null)" ]]; then rm -rf "$lock"; mkdir "$lock"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    if [[ -n "$(find "$LOCK_DIR" -maxdepth 0 -mmin +120 2>/dev/null)" ]]; then rm -rf "$LOCK_DIR"; mkdir "$LOCK_DIR"
     else log "another run is active, skipping"; exit 0; fi
   fi
-  trap 'rm -rf "$lock"' EXIT
+  trap 'rm -rf "$LOCK_DIR"' EXIT   # global: a local would be gone by the time the EXIT trap runs
 
   local now soonest="" reason=""
   now="$(date +%s)"
