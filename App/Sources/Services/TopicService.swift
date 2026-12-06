@@ -1,4 +1,5 @@
 import Foundation
+import GeminiClient
 import Observation
 import OSLog
 import PaperModel
@@ -40,8 +41,9 @@ struct SubtopicGuess {
 
 /// Files papers and books in a topic tree (field, subtopic, optionally deeper) without blocking the UI or playback.
 ///
-/// Uses Apple's on-device model when available. Otherwise a keyword table fills in, marked `.autoBasic`
-/// so a later run with Apple Intelligence upgrades it. Topics the user set are never touched.
+/// With a Gemini API key set, papers go to Gemini in batches (titles, authors and abstracts only), marked
+/// `.autoGemini`. Without one, or when Gemini fails, Apple's on-device model is used. The last fallback is a
+/// keyword table, marked `.autoBasic` so a later run upgrades it. Topics the user set are never touched.
 @Observable
 @MainActor
 final class TopicService {
@@ -49,6 +51,7 @@ final class TopicService {
     /// Items finished and total in the current run, for a progress label. Nil when idle.
     private(set) var progress: (done: Int, total: Int)?
     private(set) var usesAppleIntelligence = false
+    private(set) var usesGemini = false
     /// Items moved one level deeper by the last "Re-sort topics" run.
     private(set) var lastSplitCount = 0
 
@@ -61,6 +64,8 @@ final class TopicService {
     /// Set during "Re-sort": the tree built by this run, so old automatic topics do not bias new ones.
     @ObservationIgnored private var runVocabulary: [[String]]?
     @ObservationIgnored private var splitAfterRun = false
+    /// Set when a Gemini request fails, so the rest of the run uses the on-device path instead of retrying.
+    @ObservationIgnored private var geminiFailedThisRun = false
 
     func attach(to store: LibraryStore) {
         self.store = store
@@ -76,7 +81,7 @@ final class TopicService {
     /// At launch: items with no topics, plus basic ones when the model can now upgrade them.
     func backfillMissing() {
         guard let store else { return }
-        let aiAvailable = Self.modelAvailable
+        let aiAvailable = Self.modelAvailable || Self.geminiKey != nil
         let ids = store.papers.filter { paper in
             guard let topics = paper.topics else { return true }
             return aiAvailable && topics.source == .autoBasic
@@ -89,21 +94,25 @@ final class TopicService {
     /// downgrades model results to keyword guesses.
     func resortAll() {
         guard let store, worker == nil else { return }
-        let aiAvailable = Self.modelAvailable
+        let appleAvailable = Self.modelAvailable
+        let geminiAvailable = Self.geminiKey != nil
+        let aiAvailable = appleAvailable || geminiAvailable
         let ids = store.papers.filter { paper in
             switch paper.topics?.source {
             case .user: return false
             case .auto: return aiAvailable
+            // Gemini results are redone only by Gemini, never replaced by the weaker on-device model.
+            case .autoGemini: return geminiAvailable
             case .autoBasic, nil: return true
             }
         }.map(\.id)
         runVocabulary = store.papers.compactMap { $0.topics?.source == .user ? $0.topics : nil }.flatMap(\.paths)
-        splitAfterRun = aiAvailable
+        splitAfterRun = appleAvailable
         lastSplitCount = 0
         if ids.isEmpty {
             splitAfterRun = false
             runVocabulary = nil
-            if aiAvailable { startSplitOnly() }
+            if appleAvailable { startSplitOnly() }
             return
         }
         enqueue(ids)
@@ -134,8 +143,23 @@ final class TopicService {
     }
 
     private func drain() async {
-        while let id = queue.first {
-            queue.removeFirst()
+        while !queue.isEmpty {
+            if Self.geminiKey != nil, !geminiFailedThisRun {
+                let batch = Array(queue.prefix(GeminiTopicBatch.batchSize))
+                queue.removeFirst(batch.count)
+                let unhandled = Set(await processGeminiBatch(batch))
+                for id in batch {
+                    // Papers Gemini did not answer for take the on-device path.
+                    if unhandled.contains(id) { await process(id) }
+                    queued.remove(id)
+                    done += 1
+                    progress = (done, total)
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+                if Task.isCancelled { break }
+                continue
+            }
+            let id = queue.removeFirst()
             await process(id)
             queued.remove(id)
             done += 1
@@ -157,6 +181,7 @@ final class TopicService {
         isWorking = false
         runVocabulary = nil
         splitAfterRun = false
+        geminiFailedThisRun = false
         worker = nil
     }
 
@@ -170,7 +195,9 @@ final class TopicService {
         let aiAvailable = Self.modelAvailable
         usesAppleIntelligence = aiAvailable
         // A model result is not replaced by a keyword guess.
-        if !aiAvailable, paper.topics?.source == .auto { return }
+        if !aiAvailable, paper.topics?.source == .auto || paper.topics?.source == .autoGemini { return }
+        // Nor is a Gemini result replaced by the on-device model.
+        if paper.topics?.source == .autoGemini { return }
 
         let pdfURL = store.originalPDFURL(for: id)
         let category = paper.source == .epub ? nil : await Task.detached(priority: .utility) {
@@ -191,6 +218,61 @@ final class TopicService {
             for path in result.paths { runVocabulary?.append(path) }
         }
     }
+
+    // MARK: - Gemini batches
+
+    /// Sorts a batch with one Gemini request. Returns the ids that got no usable answer (all of them when the
+    /// request fails), which then go through the on-device path. User topics are skipped and kept.
+    private func processGeminiBatch(_ ids: [UUID]) async -> [UUID] {
+        guard let store, let key = Self.geminiKey else { return ids }
+        var papers: [Paper] = []
+        for id in ids {
+            guard let paper = store.papers.first(where: { $0.id == id }), paper.topics?.source != .user else { continue }
+            papers.append(paper)
+        }
+        guard !papers.isEmpty else { return [] }
+        var inputs: [TopicInput] = []
+        for paper in papers {
+            let pdfURL = store.originalPDFURL(for: paper.id)
+            let category = paper.source == .epub ? nil : await Task.detached(priority: .utility) {
+                Self.arxivStampCategory(pdfURL: pdfURL)
+            }.value
+            inputs.append(TopicInput(paper: paper, arxivCategory: category))
+        }
+        let existing = runVocabulary ?? TopicIndex.existingPaths(in: store.papers, limit: 80)
+        let model = GeminiSettings.shared.resolvedModel
+        do {
+            let text = try await GeminiClient(apiKey: key).generateJSON(
+                modelID: model.id,
+                instructions: GeminiTopicBatch.instructions,
+                prompt: GeminiTopicBatch.prompt(items: inputs, existing: existing),
+                schema: GeminiTopicBatch.schema
+            )
+            let merged = GeminiTopicBatch.merge(GeminiTopicBatch.parse(text, count: inputs.count), existing: existing)
+            usesGemini = true
+            var handled = Set<UUID>()
+            for (index, assignment) in merged.sorted(by: { $0.key < $1.key }) {
+                let id = papers[index].id
+                let vocab = runVocabulary ?? TopicIndex.existingPaths(in: store.papers, limit: 80)
+                let limited = Self.limitingDepth(assignment, existing: vocab)
+                if store.applyAutoTopics(limited, for: id) {
+                    handled.insert(id)
+                    if runVocabulary != nil { runVocabulary?.append(contentsOf: limited.paths) }
+                }
+            }
+            let skippedUser = Set(ids).subtracting(papers.map(\.id))
+            return ids.filter { !handled.contains($0) && !skippedUser.contains($0) }
+        } catch is CancellationError {
+            return []
+        } catch {
+            geminiFailedThisRun = true
+            usesGemini = false
+            topicLog.error("gemini topics failed: \(String(describing: error), privacy: .public)")
+            return ids
+        }
+    }
+
+    static var geminiKey: String? { GeminiSettings.shared.apiKey }
 
     // MARK: - Splitting crowded nodes
 

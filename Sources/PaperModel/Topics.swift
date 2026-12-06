@@ -6,6 +6,8 @@ import Foundation
 public enum TopicSource: String, Codable, Sendable, Hashable {
     /// Chosen by the on-device language model.
     case auto
+    /// Chosen by Gemini, for a user who set an API key. Titles and abstracts were sent to Google for this.
+    case autoGemini = "auto-gemini"
     /// Chosen by the keyword fallback because Apple Intelligence was unavailable. A later model run may upgrade it.
     case autoBasic = "auto-basic"
     /// Set or edited by the user.
@@ -372,6 +374,8 @@ public enum TopicPrompt {
     - Never use generic names such as "Research", "Science", "Paper", "Book", "Technology" or "Computer Science".
     - When an existing path or field fits, copy its names exactly instead of inventing new ones. Keep the number of fields small.
     - Secondary paths are optional. Give none unless the document clearly spans another area.
+    - The existing tree is the library's current structure. Prefer one of its fields and subtopics. Add a new subtopic only when none fits, and keep each field to 3 to 6 subtopics that split its documents evenly, so no single subtopic becomes a catch-all.
+    - Judge by the main contribution, not by a word in the title: a paper that uses an LLM to test software is Software Engineering, not a field named after the technique.
     """
 
     /// Instructions for splitting a crowded node one level deeper.
@@ -393,10 +397,163 @@ public enum TopicPrompt {
         if existing.isEmpty {
             lines.append("Existing topics: none yet.")
         } else {
-            lines.append("Existing topics:")
-            lines.append(contentsOf: existing.prefix(40).map { "- " + $0.joined(separator: " > ") })
+            lines.append("Existing topics (field: subtopics):")
+            lines.append(contentsOf: outline(existing.prefix(40).map { $0 }))
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Paths grouped by field, one line per field: "- Aerospace: Rocketry, Astrodynamics".
+    public static func outline(_ paths: [[String]]) -> [String] {
+        var order: [String] = []
+        var subs: [String: [String]] = [:]
+        for path in paths {
+            guard let field = path.first else { continue }
+            let k = TopicNormalizer.key(field)
+            if subs[k] == nil { order.append(field); subs[k] = [] }
+            let rest = path.dropFirst().joined(separator: " > ")
+            if !rest.isEmpty, !(subs[k]!.contains(rest)) { subs[k]!.append(rest) }
+        }
+        return order.map { field in
+            let list = subs[TopicNormalizer.key(field)] ?? []
+            return list.isEmpty ? "- \(field)" : "- \(field): " + list.joined(separator: ", ")
+        }
+    }
+}
+
+// MARK: - Gemini batch classifier
+
+/// Prompt, JSON schema, parsing and merging for sorting many documents in one Gemini request. No network here.
+public enum GeminiTopicBatch {
+    /// Documents per request. About 400 tokens each, so a batch stays far below the model's context.
+    public static let batchSize = 40
+
+    public static let instructions = """
+    You organise a personal reading library of papers and books into a topic tree of field > subtopic. You get the whole batch at once, so make the tree consistent across it.
+    Rules:
+    - Every document gets one primary path (a field and a subtopic) and optionally up to two secondary paths.
+    - Fields are broad disciplines (Software Engineering, Computer Security, Aerospace, Biology). Use few fields: documents from the same discipline share one field.
+    - Under each field use 3 to 6 subtopics that split its documents as evenly as the content allows. Do not let one subtopic hold most of a field, and do not make a subtopic for a single document unless it truly stands apart. Subtopics separate by theme (for example Rocketry vs Astrodynamics inside Aerospace), not by method or dataset.
+    - Name by the main contribution of the document, not by a technique it merely uses.
+    - Names are Title Case, 1 to 4 words. Never use generic names such as Research, Science, Paper, Book, Technology or Computer Science.
+    - Reuse the names in the existing tree exactly when they fit. Create a name only when none fits, and then use the same new name for every document that needs it.
+    - Return one entry per document, with the number it was given as "id".
+    """
+
+    /// Response schema in Gemini's OpenAPI subset.
+    public static var schema: [String: Any] {
+        let path: [String: Any] = [
+            "type": "OBJECT",
+            "properties": ["field": ["type": "STRING"], "subtopic": ["type": "STRING"]],
+            "required": ["field", "subtopic"],
+        ]
+        return [
+            "type": "ARRAY",
+            "items": [
+                "type": "OBJECT",
+                "properties": [
+                    "id": ["type": "INTEGER"],
+                    "primary": path,
+                    "secondary": ["type": "ARRAY", "items": path],
+                ],
+                "required": ["id", "primary"],
+            ] as [String: Any],
+        ]
+    }
+
+    /// Titles, authors and the abstract or first ~1,500 characters. Documents are numbered from 1.
+    public static func prompt(items: [TopicInput], existing: [[String]]) -> String {
+        var lines: [String] = []
+        if existing.isEmpty {
+            lines.append("Existing tree: none yet. Design it from this batch.")
+        } else {
+            lines.append("Existing tree (field: subtopics). Reuse these names:")
+            lines.append(contentsOf: TopicPrompt.outline(existing))
+        }
+        lines.append("")
+        for (i, input) in items.enumerated() {
+            lines.append("Document \(i + 1) (\(input.shelf == .book ? "book" : "paper"))")
+            lines.append("Title: \(input.title)")
+            if !input.authors.isEmpty { lines.append("Authors: \(input.authors.prefix(4).joined(separator: ", "))") }
+            if let cat = input.arxivCategory { lines.append("arXiv category: \(cat)") }
+            if !input.excerpt.isEmpty { lines.append("Text: \(input.excerpt.prefix(TopicInput.excerptLimit))") }
+            lines.append("")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Raw paths per zero-based document index. Tolerates code fences, prose around the JSON, a wrapping object,
+    /// string or integer ids, and paths written as {field, subtopic}, ["A", "B"] or "A > B". Out-of-range ids are dropped.
+    public static func parse(_ text: String, count: Int) -> [Int: (primary: [String], secondary: [[String]])] {
+        guard let root = jsonValue(in: text) else { return [:] }
+        var entries: [[String: Any]] = []
+        if let array = root as? [[String: Any]] {
+            entries = array
+        } else if let object = root as? [String: Any] {
+            if let array = object.values.compactMap({ $0 as? [[String: Any]] }).first {
+                entries = array
+            } else if object["primary"] != nil {
+                entries = [object]
+            }
+        }
+        var out: [Int: (primary: [String], secondary: [[String]])] = [:]
+        for entry in entries {
+            let id: Int?
+            if let n = entry["id"] as? Int { id = n }
+            else if let s = entry["id"] as? String { id = Int(s.trimmingCharacters(in: .whitespaces)) }
+            else if let d = entry["id"] as? Double { id = Int(d) }
+            else { id = nil }
+            guard let id, (1...max(count, 1)).contains(id), count > 0,
+                  let primary = path(from: entry["primary"]), !primary.isEmpty else { continue }
+            let secondary = ((entry["secondary"] as? [Any]) ?? []).compactMap { path(from: $0) }.filter { !$0.isEmpty }
+            out[id - 1] = (primary, secondary)
+        }
+        return out
+    }
+
+    /// Normalises the parsed paths and reuses spellings: first against `existing`, then against what earlier
+    /// documents of this batch produced, so "LLM Agents" and "LLM agent" end up as one node.
+    public static func merge(_ parsed: [Int: (primary: [String], secondary: [[String]])], existing: [[String]]) -> [Int: TopicAssignment] {
+        var vocab = existing
+        var out: [Int: TopicAssignment] = [:]
+        for index in parsed.keys.sorted() {
+            guard let entry = parsed[index],
+                  let made = TopicAssignment.make(paths: [entry.primary] + entry.secondary, source: .autoGemini, reusing: vocab)
+            else { continue }
+            out[index] = made
+            vocab.append(contentsOf: made.paths)
+        }
+        return out
+    }
+
+    private static func path(from value: Any?) -> [String]? {
+        if let dict = value as? [String: Any] {
+            let keys = ["field", "subtopic", "subSubtopic", "detail"]
+            let parts = keys.compactMap { (dict[$0] as? String)?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts
+        }
+        if let array = value as? [Any] {
+            let parts = array.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts
+        }
+        if let string = value as? String {
+            let parts = string.components(separatedBy: CharacterSet(charactersIn: ">/\u{203A}"))
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts
+        }
+        return nil
+    }
+
+    private static func jsonValue(in text: String) -> Any? {
+        func decode(_ s: String) -> Any? { s.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let v = decode(trimmed) { return v }
+        // Fenced or surrounded by prose: take from the first bracket to the last matching closer.
+        for (open, close) in [("[", "]"), ("{", "}")] {
+            if let a = trimmed.firstIndex(of: Character(open)), let b = trimmed.lastIndex(of: Character(close)), a < b,
+               let v = decode(String(trimmed[a...b])) { return v }
+        }
+        return nil
     }
 }
 

@@ -78,6 +78,16 @@ public struct GeminiClient: Sendable {
         }
     }
 
+    /// One non-streaming call that returns the model's JSON text. Used for small structured tasks such as topic sorting.
+    public func generateJSON(modelID: String, instructions: String, prompt: String, schema: [String: Any]? = nil) async throws -> String {
+        guard !apiKey.isEmpty else { throw GeminiError.missingKey }
+        let req = try builder.jsonRequest(apiKey: apiKey, modelID: modelID, instructions: instructions, prompt: prompt, schema: schema)
+        let (data, response) = try await perform { try await session.data(for: req) }
+        try Self.check(response: response, body: data)
+        guard let text = GeminiRequestBuilder.answerText(fromGenerateContent: data) else { throw GeminiError.emptyResponse }
+        return text
+    }
+
     private func perform<T>(_ op: () async throws -> T) async throws -> T {
         do {
             return try await op()

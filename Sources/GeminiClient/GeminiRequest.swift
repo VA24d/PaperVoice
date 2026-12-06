@@ -66,4 +66,38 @@ public struct GeminiRequestBuilder: Sendable {
         }
         return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
     }
+
+    /// Non-streaming `generateContent` request that asks for JSON (`responseMimeType`, optional `responseSchema`).
+    public func jsonRequest(
+        apiKey: String,
+        modelID: String,
+        instructions: String,
+        prompt: String,
+        schema: [String: Any]?
+    ) throws -> URLRequest {
+        var req = URLRequest(url: baseURL.appendingPathComponent("models/\(modelID):generateContent"))
+        req.httpMethod = "POST"
+        req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 180
+        var config: [String: Any] = ["maxOutputTokens": maxOutputTokens, "responseMimeType": "application/json"]
+        if let schema { config["responseSchema"] = schema }
+        if let temperature { config["temperature"] = temperature }
+        let root: [String: Any] = [
+            "systemInstruction": ["parts": [["text": instructions]]],
+            "contents": [["role": "user", "parts": [["text": prompt]]]],
+            "generationConfig": config,
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
+        return req
+    }
+
+    /// Joined answer text of a non-streaming response. Thought parts are skipped. Nil when there is none.
+    public static func answerText(fromGenerateContent data: Data) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cand = (root["candidates"] as? [[String: Any]])?.first,
+              let parts = (cand["content"] as? [String: Any])?["parts"] as? [[String: Any]] else { return nil }
+        let text = parts.filter { ($0["thought"] as? Bool) != true }.compactMap { $0["text"] as? String }.joined()
+        return text.isEmpty ? nil : text
+    }
 }

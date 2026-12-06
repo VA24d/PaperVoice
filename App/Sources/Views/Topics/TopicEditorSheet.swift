@@ -96,6 +96,7 @@ struct TopicEditorSheet: View {
         switch paper.topics?.source {
         case .user: "These topics are yours. Automatic sorting will not change them."
         case .auto: "Sorted automatically with Apple Intelligence."
+        case .autoGemini: "Sorted with Gemini."
         case .autoBasic: "Sorted by keywords. Apple Intelligence will refine this when it is available."
         case nil: "Not sorted yet."
         }

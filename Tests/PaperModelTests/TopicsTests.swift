@@ -177,7 +177,7 @@ struct TopicTreeTests {
         let input = TopicInput(title: "T", authors: ["A"], excerpt: String(repeating: "x", count: 5_000), shelf: .book)
         let p = TopicPrompt.prompt(for: input, existing: [["Aerospace", "Rocketry"]])
         #expect(p.contains("Shelf: book"))
-        #expect(p.contains("- Aerospace > Rocketry"))
+        #expect(p.contains("- Aerospace: Rocketry"))
         #expect(p.count < 1_800)
         #expect(TopicPrompt.prompt(for: input, existing: []).contains("none yet"))
     }
@@ -244,5 +244,52 @@ struct TopicCodableTests {
         #expect(back.topics == p.topics)
         let json = String(data: try JSONEncoder().encode(p.topics), encoding: .utf8)!
         #expect(json.contains("auto-basic"))
+    }
+}
+
+@Suite("Gemini topic batch")
+struct GeminiTopicBatchTests {
+    @Test func parsesSchemaShapedArray() {
+        let json = #"[{"id":1,"primary":{"field":"software engineering","subtopic":"Roadmap and Benchmarks"},"secondary":[{"field":"Artificial Intelligence","subtopic":"LLM Agents"}]},{"id":"2","primary":{"field":"Aerospace","subtopic":"Rocketry"}},{"id":9,"primary":{"field":"X Y","subtopic":"Z"}}]"#
+        let parsed = GeminiTopicBatch.parse(json, count: 2)
+        #expect(parsed.count == 2)
+        #expect(parsed[0]?.primary == ["software engineering", "Roadmap and Benchmarks"])
+        #expect(parsed[0]?.secondary.count == 1)
+        #expect(parsed[1]?.primary == ["Aerospace", "Rocketry"])
+    }
+
+    @Test func toleratesFencesWrappersAndStringPaths() {
+        let text = "Here you go:\n```json\n{\"documents\":[{\"id\":1,\"primary\":\"Aerospace > Astrodynamics\"}]}\n```"
+        let parsed = GeminiTopicBatch.parse(text, count: 1)
+        #expect(parsed[0]?.primary == ["Aerospace", "Astrodynamics"])
+        #expect(GeminiTopicBatch.parse("not json", count: 3).isEmpty)
+    }
+
+    @Test func mergeReusesExistingAndBatchSpellings() {
+        let parsed: [Int: (primary: [String], secondary: [[String]])] = [
+            0: (["software engineering", "LLM agent testing"], []),
+            1: (["Software Engineering", "LLM Agents Testing"], [["Aerospace"]]),
+        ]
+        let merged = GeminiTopicBatch.merge(parsed, existing: [["Software Engineering", "Roadmap & Benchmarks"]])
+        #expect(merged[0]?.primary == ["Software Engineering", "LLM Agent Testing"])
+        #expect(merged[1]?.primary == merged[0]?.primary)
+        #expect(merged[0]?.source == .autoGemini)
+        #expect(merged[1]?.secondary == [["Aerospace"]])
+    }
+
+    @Test func sourceCodableAndOldValuesDecode() throws {
+        let a = TopicAssignment(primary: ["A Field", "Sub"], source: .autoGemini)
+        let json = String(data: try JSONEncoder().encode(a), encoding: .utf8)!
+        #expect(json.contains("auto-gemini"))
+        let old = #"{"primary":["Aerospace","Rocketry"],"secondary":[],"source":"auto-basic"}"#.data(using: .utf8)!
+        #expect(try JSONDecoder().decode(TopicAssignment.self, from: old).source == .autoBasic)
+    }
+
+    @Test func promptListsTreeAndDocuments() {
+        let p = GeminiTopicBatch.prompt(
+            items: [TopicInput(title: "Rocket Propulsion", excerpt: "thrust")],
+            existing: [["Aerospace", "Rocketry"], ["Aerospace", "Astrodynamics"]])
+        #expect(p.contains("- Aerospace: Rocketry, Astrodynamics"))
+        #expect(p.contains("Document 1"))
     }
 }
