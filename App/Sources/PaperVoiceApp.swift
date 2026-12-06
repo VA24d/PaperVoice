@@ -72,6 +72,11 @@ struct PaperVoiceApp: App {
                 let urls = raw.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
                 libraryStore.enqueueImports(urls: urls)
             }
+            // `-loadPlayback <title substring>` loads a paper into the player without opening it (mini player shots).
+            if let needle = UserDefaults.standard.string(forKey: "loadPlayback"),
+               let paper = libraryStore.papers.first(where: { $0.title.localizedCaseInsensitiveContains(needle) }) {
+                await playbackController.load(paper: paper, libraryStore: libraryStore, engineManager: engineManager)
+            }
             // `-openPaper <title substring>` opens the reader; add `-autoPlay YES` to start speech.
             if let needle = UserDefaults.standard.string(forKey: "openPaper"),
                let paper = libraryStore.papers.first(where: { $0.title.localizedCaseInsensitiveContains(needle) }) {
