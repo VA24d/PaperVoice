@@ -816,7 +816,14 @@ final class PlaybackController {
         guard let url = candidates.map({ folder.appendingPathComponent($0) })
                 .first(where: { FileManager.default.fileExists(atPath: $0.path) }),
               let image = UIImage(contentsOfFile: url.path) else { return }
-        nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        nowPlayingArtwork = Self.makeArtwork(image)
+    }
+
+    /// MediaPlayer calls the image handler on its own background queue. Created here, outside the main
+    /// actor, the closure is not main-actor isolated; one created inside a @MainActor method traps
+    /// with a dispatch_assert_queue failure as soon as Now Playing asks for the image.
+    private nonisolated static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
     }
 
     // MARK: - Persistence & Helpers
