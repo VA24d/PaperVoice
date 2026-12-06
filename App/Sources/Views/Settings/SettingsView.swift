@@ -51,6 +51,9 @@ struct SettingsView: View {
                 playback.speed = newSpeed
             }
         }
+        .task {
+            await engineManager.refreshStates()
+        }
     }
 
     // MARK: - Sections
@@ -140,23 +143,49 @@ struct SettingsView: View {
     }
 
     private var speechRulesSection: some View {
-        Section {
-            Picker("Tables", selection: $engineManager.speechSettings.tableMode) {
-                Text("Caption Only").tag(TableReadingMode.captionOnly)
-                Text("Row by Row").tag(TableReadingMode.rowByRow)
+        Group {
+            Section {
+                Picker("Formulas", selection: $engineManager.speechSettings.formulaMode) {
+                    Text("Explain").tag(FormulaReadingMode.explain)
+                    Text("Read symbols").tag(FormulaReadingMode.literal)
+                }
+
+                if !engineManager.isAppleIntelligenceAvailable {
+                    Label("Explanations need Apple Intelligence; reading symbols instead.", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Formulas")
+            } footer: {
+                Text("Explain describes formulas in plain words; Read symbols speaks each symbol.")
             }
 
-            Toggle("Skip Citations", isOn: $engineManager.speechSettings.skipCitations)
-            Toggle("Read Figure Captions", isOn: $engineManager.speechSettings.readFigureCaptions)
-            Toggle("Read Footnotes", isOn: $engineManager.speechSettings.readFootnotes)
-            Toggle("Read Code Blocks", isOn: $engineManager.speechSettings.readCode)
-            Toggle("Read Acknowledgements", isOn: $engineManager.speechSettings.readAcknowledgements)
-            Toggle("Read References", isOn: $engineManager.speechSettings.readReferences)
-            Toggle("Read Appendix", isOn: $engineManager.speechSettings.readAppendix)
-        } header: {
-            Text("Speech Content")
-        } footer: {
-            Text("Changes rebuild the reading script for the active paper while preserving your current section.")
+            Section {
+                Picker("Tables", selection: $engineManager.speechSettings.tableMode) {
+                    Text("Summary").tag(TableReadingMode.summary)
+                    Text("Caption only").tag(TableReadingMode.captionOnly)
+                    Text("Every row").tag(TableReadingMode.rowByRow)
+                }
+            } header: {
+                Text("Tables")
+            } footer: {
+                Text("Summary states the main finding; otherwise reads the caption or every row.")
+            }
+
+            Section {
+                Toggle("Skip Citations", isOn: $engineManager.speechSettings.skipCitations)
+                Toggle("Read Figure Captions", isOn: $engineManager.speechSettings.readFigureCaptions)
+                Toggle("Read Footnotes", isOn: $engineManager.speechSettings.readFootnotes)
+                Toggle("Read Code Blocks", isOn: $engineManager.speechSettings.readCode)
+                Toggle("Read Acknowledgements", isOn: $engineManager.speechSettings.readAcknowledgements)
+                Toggle("Read References", isOn: $engineManager.speechSettings.readReferences)
+                Toggle("Read Appendix", isOn: $engineManager.speechSettings.readAppendix)
+            } header: {
+                Text("Speech Content")
+            } footer: {
+                Text("Changes rebuild the reading script for the active paper while preserving your current section.")
+            }
         }
     }
 

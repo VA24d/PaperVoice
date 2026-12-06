@@ -6,15 +6,67 @@ import PaperModel
 public struct SpeechScriptBuilder: Sendable {
     public let settings: SpeechSettings
     public let verbalizer: (any MathVerbalizer)?
+    public let tableSummarizer: (any TableSummarizer)?
 
-    public init(settings: SpeechSettings, verbalizer: (any MathVerbalizer)? = nil) {
+    public init(
+        settings: SpeechSettings,
+        verbalizer: (any MathVerbalizer)? = nil,
+        tableSummarizer: (any TableSummarizer)? = nil
+    ) {
         self.settings = settings
         self.verbalizer = verbalizer
+        self.tableSummarizer = tableSummarizer
     }
 
     public func build(paper: Paper) async -> [Utterance] {
-        var builder = ScriptAccumulator(settings: settings, verbalizer: verbalizer, paper: paper)
+        var builder = ScriptAccumulator(
+            settings: settings,
+            verbalizer: verbalizer,
+            tableSummarizer: tableSummarizer,
+            paper: paper
+        )
         return await builder.build()
+    }
+
+    /// Returns prose from the nearest preceding and following blocks around `index` for AI context.
+    public static func surroundingContext(forBlockAt index: Int, in paper: Paper) -> String {
+        guard paper.blocks.indices.contains(index) else { return "" }
+
+        var before = ""
+        if index > 0 {
+            for i in stride(from: index - 1, through: max(0, index - 4), by: -1) {
+                let text = blockSummaryText(paper.blocks[i])
+                if !text.isEmpty {
+                    before = text
+                    break
+                }
+            }
+        }
+
+        var after = ""
+        if index + 1 < paper.blocks.count {
+            for i in (index + 1)...min(paper.blocks.count - 1, index + 4) {
+                if case .heading = paper.blocks[i].kind {
+                    break
+                }
+                let text = blockSummaryText(paper.blocks[i])
+                if !text.isEmpty {
+                    after = text
+                    break
+                }
+            }
+        }
+
+        return [before, after].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private static func blockSummaryText(_ block: Block) -> String {
+        switch block.kind {
+        case .paragraph(let inlines): return inlines.displayText
+        case .heading(_, let num, let text): return [num, text].compactMap { $0 }.joined(separator: " ")
+        case .list(_, let items): return items.first?.displayText ?? ""
+        default: return ""
+        }
     }
 }
 
@@ -23,14 +75,21 @@ public struct SpeechScriptBuilder: Sendable {
 private struct ScriptAccumulator {
     let settings: SpeechSettings
     let verbalizer: (any MathVerbalizer)?
+    let tableSummarizer: (any TableSummarizer)?
     let paper: Paper
     let footnotesByID: [String: Footnote]
     var emittedFootnoteIDs: Set<String> = []
     var utterances: [Utterance] = []
 
-    init(settings: SpeechSettings, verbalizer: (any MathVerbalizer)?, paper: Paper) {
+    init(
+        settings: SpeechSettings,
+        verbalizer: (any MathVerbalizer)?,
+        tableSummarizer: (any TableSummarizer)?,
+        paper: Paper
+    ) {
         self.settings = settings
         self.verbalizer = verbalizer
+        self.tableSummarizer = tableSummarizer
         self.paper = paper
         var fnMap: [String: Footnote] = [:]
         for fn in paper.footnotes {
@@ -56,11 +115,12 @@ private struct ScriptAccumulator {
                 emitList(ordered: ordered, items: items, blockID: block.id)
 
             case .equation(let equation):
-                let context = surroundingContext(around: blockIdx)
+                let context = SpeechScriptBuilder.surroundingContext(forBlockAt: blockIdx, in: paper)
                 await emitEquation(equation, blockID: block.id, context: context)
 
             case .table(let table):
-                emitTable(table, blockID: block.id)
+                let context = SpeechScriptBuilder.surroundingContext(forBlockAt: blockIdx, in: paper)
+                await emitTable(table, blockID: block.id, context: context)
 
             case .figure(let figure):
                 emitFigure(figure, blockID: block.id)
@@ -289,9 +349,10 @@ private struct ScriptAccumulator {
 
         var bodySpoken = ""
         if let latex = eq.latex?.trimmingCharacters(in: .whitespacesAndNewlines), !latex.isEmpty {
-            if let verbalizer,
+            if settings.formulaMode == .explain,
+               let verbalizer,
                let custom = await verbalizer.verbalize(latex: latex, context: context) {
-                let sanitized = sanitizeMathSpeech(custom)
+                let sanitized = sanitizeAISpeech(custom, stripLeadingEquationPrefix: true)
                 if !sanitized.isEmpty {
                     bodySpoken = sanitized
                 }
@@ -324,26 +385,6 @@ private struct ScriptAccumulator {
         }
     }
 
-    private func surroundingContext(around index: Int) -> String {
-        var snippets: [String] = []
-        if index > 0 {
-            snippets.append(blockSummaryText(paper.blocks[index - 1]))
-        }
-        if index + 1 < paper.blocks.count {
-            snippets.append(blockSummaryText(paper.blocks[index + 1]))
-        }
-        return snippets.filter { !$0.isEmpty }.joined(separator: " ")
-    }
-
-    private func blockSummaryText(_ block: Block) -> String {
-        switch block.kind {
-        case .paragraph(let inlines): return inlines.displayText
-        case .heading(_, let num, let text): return [num, text].compactMap { $0 }.joined(separator: " ")
-        case .list(_, let items): return items.first?.displayText ?? ""
-        default: return ""
-        }
-    }
-
     private func isReadableRawEquation(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -367,19 +408,35 @@ private struct ScriptAccumulator {
         return proseWords.count <= 1
     }
 
-    private func sanitizeMathSpeech(_ s: String) -> String {
+    private func sanitizeAISpeech(_ s: String, stripLeadingEquationPrefix: Bool = false) -> String {
         var out = s
-        for ch in ["\\", "{", "}", "_", "^"] {
+        if stripLeadingEquationPrefix {
+            out = out.replacingOccurrences(
+                of: #"^(?i)equation\s*(?:\d+(?:\.\d+)*)?\s*[:.\-–—]\s*"#,
+                with: "",
+                options: .regularExpression
+            )
+        }
+        for ch in ["†", "‡", "$"] {
+            out = out.replacingOccurrences(of: ch, with: "")
+        }
+        for ch in ["\\", "{", "}", "_", "^", "|"] {
             out = out.replacingOccurrences(of: ch, with: " ")
         }
+        out = out.replacingOccurrences(
+            of: #"(?i)\b(?:superscript\s+)?(?:double\s+)?dagger\b"#,
+            with: "",
+            options: .regularExpression
+        )
+        out = out.replacingOccurrences(of: #"\s+([.,;:!?])"#, with: "$1", options: .regularExpression)
         out = out.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Tables
 
-    private mutating func emitTable(_ table: Table, blockID: String) {
-        let captionSpoken = renderInlineArray(table.caption)
+    private mutating func emitTable(_ table: Table, blockID: String, context: String) async {
+        let captionSpoken = renderInlineArray(table.caption, stripTrailingFootnoteSymbols: true)
         let labelSpoken = table.label.map { TextNormalizer.normalize($0) }?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let captionFull: String
@@ -409,7 +466,18 @@ private struct ScriptAccumulator {
             captionPos = nil
         }
 
+        var summaryUtterances: [(text: String, isSentenceEnd: Bool)] = []
+        if settings.tableMode == .summary,
+           let tableSummarizer,
+           let rawSummary = await tableSummarizer.summarize(table: table, context: context) {
+            let sanitized = sanitizeAISpeech(rawSummary)
+            if !sanitized.isEmpty {
+                summaryUtterances = splitIntoSentenceChunks(sanitized)
+            }
+        }
+
         let hasBodyRows = settings.tableMode == .rowByRow && !table.rows.isEmpty
+        let hasFollowUp = !summaryUtterances.isEmpty || hasBodyRows
         let captionChunks = splitPlainText(captionFull, maxLength: SentenceSplitter.maxSpokenCharacters)
         for (i, chunk) in captionChunks.enumerated() {
             let isLast = i == captionChunks.count - 1
@@ -419,8 +487,24 @@ private struct ScriptAccumulator {
                 spokenText: chunk,
                 start: captionPos?.start,
                 end: captionPos?.end,
-                pauseAfter: isLast ? (hasBodyRows ? 0.25 : 0.35) : 0.15
+                pauseAfter: isLast ? (hasFollowUp ? 0.25 : 0.35) : 0.15
             )
+        }
+
+        if settings.tableMode == .summary, !summaryUtterances.isEmpty {
+            for (i, item) in summaryUtterances.enumerated() {
+                let isLast = i == summaryUtterances.count - 1
+                let pause = isLast ? 0.35 : (item.isSentenceEnd ? 0.28 : 0.15)
+                appendUtterance(
+                    blockID: blockID,
+                    kind: .table,
+                    spokenText: item.text,
+                    start: nil,
+                    end: nil,
+                    pauseAfter: pause
+                )
+            }
+            return
         }
 
         guard settings.tableMode == .rowByRow, !table.rows.isEmpty else { return }
@@ -544,7 +628,10 @@ private struct ScriptAccumulator {
             let val = entry.text
             guard !val.isEmpty && !isDashOnly(val) else { continue }
             if let header = columnHeaders[entry.col], !header.isEmpty {
-                pairs.append("\(header) \(val)")
+                // "Macro F 1 78.4" runs together when spoken; a colon gives the voice a beat.
+                let headerEndsInDigit = header.last?.isNumber ?? false
+                let valueStartsWithDigit = val.first?.isNumber ?? false
+                pairs.append(headerEndsInDigit && valueStartsWithDigit ? "\(header): \(val)" : "\(header) \(val)")
             } else {
                 pairs.append(val)
             }
@@ -676,9 +763,14 @@ private struct ScriptAccumulator {
 
     // MARK: - Inline Rendering & Citation Cleanup
 
-    private func renderInlineArray(_ inlines: [Inline]) -> String {
+    private func renderInlineArray(_ inlines: [Inline], stripTrailingFootnoteSymbols: Bool = false) -> String {
         let map = SentenceSplitter.InlineIndexMap(inlines: inlines)
-        return renderSpoken(in: map, range: 0..<map.totalCharCount, skipCitations: settings.skipCitations)
+        return renderSpoken(
+            in: map,
+            range: 0..<map.totalCharCount,
+            skipCitations: settings.skipCitations,
+            stripTrailingFootnoteSymbols: stripTrailingFootnoteSymbols
+        )
     }
 
     private func renderSpoken(
@@ -719,9 +811,15 @@ private struct ScriptAccumulator {
                 break
 
             case .math(let latex, let fallbackText):
+                let trimmedFallback = fallbackText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedLatex = latex?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if stripTrailingFootnoteSymbols,
+                   (trimmedFallback == "†" || trimmedFallback == "‡" || trimmedLatex == #"\dagger"# || trimmedLatex == #"\ddagger"#) {
+                    continue
+                }
                 let spokenMath: String
-                if let latex, !latex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    spokenMath = LatexSpeech.verbalize(latex)
+                if let trimmedLatex, !trimmedLatex.isEmpty {
+                    spokenMath = LatexSpeech.verbalize(trimmedLatex)
                 } else {
                     spokenMath = fallbackText
                 }
@@ -789,6 +887,28 @@ private struct ScriptAccumulator {
     }
 
     // MARK: - Plain String Helpers
+
+    private func splitIntoSentenceChunks(_ text: String) -> [(text: String, isSentenceEnd: Bool)] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let inlines: [Inline] = [.text(trimmed)]
+        let map = SentenceSplitter.InlineIndexMap(inlines: inlines)
+        let sentences = SentenceSplitter.splitSentences(in: map)
+        var result: [(text: String, isSentenceEnd: Bool)] = []
+        for sentenceRange in sentences {
+            let subRanges = SentenceSplitter.splitIfTooLong(sentenceRange, in: map) { r in
+                map.text(in: r)
+            }
+            for (i, subRange) in subRanges.enumerated() {
+                let chunk = map.text(in: subRange).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !chunk.isEmpty {
+                    result.append((chunk, i == subRanges.count - 1))
+                }
+            }
+        }
+        return result
+    }
 
     private func splitPlainText(_ text: String, maxLength: Int) -> [String] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -58,6 +58,7 @@ final class SpeechEngineManager {
 
     private(set) var kokoroState: EngineState = .notInstalled
     private(set) var appleState: EngineState = .ready
+    private(set) var isAppleIntelligenceAvailable: Bool = FoundationModelsMathVerbalizer.isModelAvailable
     private(set) var availableVoices: [VoiceInfo] = []
     private(set) var isDownloadingModel = false
     var downloadError: String?
@@ -129,6 +130,7 @@ final class SpeechEngineManager {
             kokoroState = kState
         }
         appleState = aState
+        isAppleIntelligenceAvailable = FoundationModelsMathVerbalizer.isModelAvailable
         await refreshVoices()
     }
 

@@ -66,6 +66,12 @@ final class PlaybackController {
     private var activeVoiceID: String = ""
     private var synthesisTasks: [Int: Task<SynthesizedAudio, Error>] = [:]
     private var pumpTask: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
+    private var prewarmGeneration = UUID()
+    private var nextToScheduleIndex: Int = 0
+    private var cachedAIServicesPaperID: UUID?
+    private var mathVerbalizer: FoundationModelsMathVerbalizer?
+    private var tableSummarizer: FoundationModelsTableSummarizer?
     private var playbackGeneration = UUID()
     private var scheduledInFlightCount = 0
     private var hasQueuedSession = false
@@ -100,6 +106,7 @@ final class PlaybackController {
         }
 
         stopPlaybackAndResetQueue()
+        cancelPrewarm()
         self.paper = paper
         self.sectionTitleByBlockID = Self.computeSectionTitles(for: paper)
 
@@ -109,9 +116,16 @@ final class PlaybackController {
     func rebuildScriptForSettingsChange() async {
         guard let paper else { return }
         let previousBlockID = currentBlockID
+        let previousAnchor = currentUtteranceAnchor()
         let shouldResume = isPlaying
         stopPlaybackAndResetQueue()
-        await buildScript(for: paper, resumeSavedProgress: false, preferredBlockID: previousBlockID)
+        cancelPrewarm()
+        await buildScript(
+            for: paper,
+            resumeSavedProgress: false,
+            preferredBlockID: previousBlockID,
+            preferredAnchor: previousAnchor
+        )
         if shouldResume {
             play()
         }
@@ -120,15 +134,21 @@ final class PlaybackController {
     private func buildScript(
         for paper: Paper,
         resumeSavedProgress: Bool,
-        preferredBlockID: String? = nil
+        preferredBlockID: String? = nil,
+        preferredAnchor: UtteranceAnchor? = nil
     ) async {
         guard let libraryStore, let engineManager else { return }
         isBuildingScript = true
         playbackError = nil
 
         let settings = engineManager.speechSettings
-        let cacheURL = libraryStore.mathCacheURL(for: paper.id)
-        let built = await Self.buildSpeechScript(paper: paper, settings: settings, cacheURL: cacheURL)
+        let services = ensureAIServices(for: paper.id, libraryStore: libraryStore)
+        let built = await Self.buildSpeechScript(
+            paper: paper,
+            settings: settings,
+            mathVerbalizer: services.math,
+            tableSummarizer: services.table
+        )
 
         self.utterances = built
         libraryStore.saveUtteranceCount(built.count, for: paper.id)
@@ -137,9 +157,8 @@ final class PlaybackController {
         }
 
         var targetIndex = 0
-        if let preferredBlockID,
-           let match = built.firstIndex(where: { $0.blockID == preferredBlockID }) {
-            targetIndex = match
+        if let mapped = Self.mappedUtteranceIndex(in: built, anchor: preferredAnchor, preferredBlockID: preferredBlockID) {
+            targetIndex = mapped
         } else if resumeSavedProgress,
                   let saved = libraryStore.progress(for: paper.id),
                   let match = built.firstIndex(where: { $0.id == saved.utteranceID }) {
@@ -149,6 +168,7 @@ final class PlaybackController {
         self.currentUtteranceIndex = built.isEmpty ? 0 : min(max(targetIndex, 0), built.count - 1)
         self.isBuildingScript = false
         updateNowPlayingInfo()
+        schedulePrewarmAhead()
     }
 
     // MARK: - Playback Controls
@@ -187,6 +207,7 @@ final class PlaybackController {
     }
 
     func stop() {
+        cancelPrewarm()
         stopPlaybackAndResetQueue()
         deactivateAudioSession()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -247,6 +268,8 @@ final class PlaybackController {
         } else {
             stopPlaybackAndResetQueue(preserveTasksInRange: index ..< min(utterances.count, index + 4))
         }
+        cancelPrewarm()
+        schedulePrewarmAhead()
     }
 
     // MARK: - Internal Synthesis & Scheduling Pipeline
@@ -309,6 +332,7 @@ final class PlaybackController {
         generation: UUID
     ) async {
         var nextToSchedule = startIndex
+        nextToScheduleIndex = startIndex
 
         while nextToSchedule < utterances.count {
             guard !Task.isCancelled, playbackGeneration == generation else { return }
@@ -342,6 +366,7 @@ final class PlaybackController {
                     generation: generation
                 )
                 nextToSchedule += 1
+                nextToScheduleIndex = nextToSchedule
             } catch is CancellationError {
                 return
             } catch {
@@ -462,6 +487,7 @@ final class PlaybackController {
             if let engine = activeEngine {
                 ensurePrefetch(from: nextIndex, engine: engine, voiceID: activeVoiceID)
             }
+            schedulePrewarmAhead()
         } else {
             isPlaying = false
             hasQueuedSession = false
@@ -496,6 +522,7 @@ final class PlaybackController {
 
         playerNode.stop()
         scheduledInFlightCount = 0
+        nextToScheduleIndex = 0
         hasQueuedSession = false
         isPlaying = false
         isSynthesizing = false
@@ -705,13 +732,256 @@ final class PlaybackController {
         libraryStore.saveProgress(utteranceID: currentUtterance.id, for: paper.id)
     }
 
+    private struct UtteranceAnchor: Sendable {
+        let blockID: String
+        let spokenText: String
+        let offsetWithinBlock: Int
+    }
+
+    private func currentUtteranceAnchor() -> UtteranceAnchor? {
+        guard let current = currentUtterance else { return nil }
+        let priorInBlock = utterances[..<currentUtteranceIndex].reduce(into: 0) { count, utt in
+            if utt.blockID == current.blockID { count += 1 }
+        }
+        return UtteranceAnchor(
+            blockID: current.blockID,
+            spokenText: current.spokenText,
+            offsetWithinBlock: priorInBlock
+        )
+    }
+
+    private static func mappedUtteranceIndex(
+        in built: [Utterance],
+        anchor: UtteranceAnchor?,
+        preferredBlockID: String?
+    ) -> Int? {
+        if let anchor {
+            let blockMatches = built.enumerated().compactMap { $0.element.blockID == anchor.blockID ? $0.offset : nil }
+            if !blockMatches.isEmpty {
+                if let exact = blockMatches.first(where: { built[$0].spokenText == anchor.spokenText }) {
+                    return exact
+                }
+                let clampedOffset = min(max(anchor.offsetWithinBlock, 0), blockMatches.count - 1)
+                return blockMatches[clampedOffset]
+            }
+        }
+        if let preferredBlockID,
+           let match = built.firstIndex(where: { $0.blockID == preferredBlockID }) {
+            return match
+        }
+        return nil
+    }
+
+    private func ensureAIServices(
+        for paperID: UUID,
+        libraryStore: LibraryStore
+    ) -> (math: FoundationModelsMathVerbalizer, table: FoundationModelsTableSummarizer) {
+        if cachedAIServicesPaperID == paperID,
+           let mathVerbalizer,
+           let tableSummarizer {
+            return (mathVerbalizer, tableSummarizer)
+        }
+        let mathCacheURL = libraryStore.mathCacheURL(for: paperID)
+        let tableCacheURL = mathCacheURL.deletingLastPathComponent().appendingPathComponent("table_cache.json")
+        let math = FoundationModelsMathVerbalizer(cacheFileURL: mathCacheURL)
+        let table = FoundationModelsTableSummarizer(cacheFileURL: tableCacheURL)
+        self.cachedAIServicesPaperID = paperID
+        self.mathVerbalizer = math
+        self.tableSummarizer = table
+        return (math, table)
+    }
+
+    private func cancelPrewarm() {
+        prewarmGeneration = UUID()
+        prewarmTask?.cancel()
+        prewarmTask = nil
+    }
+
+    private func schedulePrewarmAhead() {
+        guard prewarmTask == nil,
+              let paper,
+              let libraryStore,
+              let engineManager,
+              FoundationModelsSupport.isAvailable else {
+            return
+        }
+        let settings = engineManager.speechSettings
+        guard settings.formulaMode == .explain || settings.tableMode == .summary else {
+            return
+        }
+
+        let services = ensureAIServices(for: paper.id, libraryStore: libraryStore)
+        let anchorBlockID = currentBlockID
+        let startBlockIdx: Int
+        if let anchorBlockID,
+           let idx = paper.blocks.firstIndex(where: { $0.id == anchorBlockID }) {
+            startBlockIdx = idx
+        } else {
+            startBlockIdx = 0
+        }
+
+        let targets = Self.upcomingPrewarmTargets(
+            in: paper,
+            fromBlockIndex: startBlockIdx,
+            settings: settings,
+            limit: 5
+        )
+        guard !targets.isEmpty else { return }
+
+        let paperID = paper.id
+        let generation = UUID()
+        prewarmGeneration = generation
+        prewarmTask = Task { [weak self] in
+            defer {
+                if self?.prewarmGeneration == generation {
+                    self?.prewarmTask = nil
+                }
+            }
+
+            for (blockIdx, block) in targets {
+                guard !Task.isCancelled, self?.prewarmGeneration == generation else { return }
+                let context = SpeechScriptBuilder.surroundingContext(forBlockAt: blockIdx, in: paper)
+
+                switch block.kind {
+                case .equation(let eq):
+                    guard settings.formulaMode == .explain,
+                          let latex = eq.latex?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !latex.isEmpty else {
+                        continue
+                    }
+                    if await services.math.cachedExplanation(latex: latex, context: context) != nil {
+                        continue
+                    }
+                    if await services.math.verbalize(latex: latex, context: context) != nil {
+                        await self?.applyPrewarmedUpdate(forBlockID: block.id, paperID: paperID)
+                    }
+
+                case .table(let table):
+                    guard settings.tableMode == .summary, !table.rows.isEmpty else {
+                        continue
+                    }
+                    if await services.table.cachedSummary(table: table, context: context) != nil {
+                        continue
+                    }
+                    if await services.table.summarize(table: table, context: context) != nil {
+                        await self?.applyPrewarmedUpdate(forBlockID: block.id, paperID: paperID)
+                    }
+
+                default:
+                    continue
+                }
+            }
+        }
+    }
+
+    private func applyPrewarmedUpdate(forBlockID blockID: String, paperID: UUID) async {
+        guard self.paper?.id == paperID,
+              let paper = self.paper,
+              let libraryStore,
+              let engineManager,
+              !isBuildingScript else {
+            return
+        }
+
+        if isPlaying || hasQueuedSession {
+            guard let targetFirstIdx = utterances.firstIndex(where: { $0.blockID == blockID }) else { return }
+            let protectedUpperBound = max(
+                currentUtteranceIndex,
+                nextToScheduleIndex,
+                synthesisTasks.keys.max() ?? currentUtteranceIndex
+            )
+            guard targetFirstIdx > protectedUpperBound else { return }
+        }
+
+        let anchor = currentUtteranceAnchor()
+        let services = ensureAIServices(for: paperID, libraryStore: libraryStore)
+        let built = await Self.buildSpeechScript(
+            paper: paper,
+            settings: engineManager.speechSettings,
+            mathVerbalizer: services.math,
+            tableSummarizer: services.table
+        )
+
+        guard self.paper?.id == paperID, !isBuildingScript else { return }
+        if isPlaying || hasQueuedSession {
+            guard let targetFirstIdx = utterances.firstIndex(where: { $0.blockID == blockID }) else { return }
+            let protectedUpperBound = max(
+                currentUtteranceIndex,
+                nextToScheduleIndex,
+                synthesisTasks.keys.max() ?? currentUtteranceIndex
+            )
+            guard targetFirstIdx > protectedUpperBound else { return }
+        }
+
+        self.utterances = built
+        libraryStore.saveUtteranceCount(built.count, for: paperID)
+        self.headingUtteranceIndices = built.enumerated().compactMap { idx, utt in
+            utt.kind == .heading ? idx : nil
+        }
+
+        if let mapped = Self.mappedUtteranceIndex(in: built, anchor: anchor, preferredBlockID: anchor?.blockID) {
+            self.currentUtteranceIndex = min(max(mapped, 0), max(0, built.count - 1))
+        }
+        updateNowPlayingInfo()
+    }
+
+    private nonisolated static func upcomingPrewarmTargets(
+        in paper: Paper,
+        fromBlockIndex startBlockIdx: Int,
+        settings: SpeechSettings,
+        limit: Int
+    ) -> [(Int, Block)] {
+        guard startBlockIdx < paper.blocks.count else { return [] }
+        var result: [(Int, Block)] = []
+        for idx in startBlockIdx ..< paper.blocks.count {
+            let block = paper.blocks[idx]
+            guard shouldIncludeBlock(block, settings: settings) else { continue }
+            switch block.kind {
+            case .equation(let eq) where settings.formulaMode == .explain:
+                if let latex = eq.latex?.trimmingCharacters(in: .whitespacesAndNewlines), !latex.isEmpty {
+                    result.append((idx, block))
+                }
+            case .table(let table) where settings.tableMode == .summary:
+                if !table.rows.isEmpty {
+                    result.append((idx, block))
+                }
+            default:
+                break
+            }
+            if result.count >= limit {
+                break
+            }
+        }
+        return result
+    }
+
+    private nonisolated static func shouldIncludeBlock(_ block: Block, settings: SpeechSettings) -> Bool {
+        switch block.role {
+        case .front: return false
+        case .references: return settings.readReferences
+        case .appendix: return settings.readAppendix
+        case .acknowledgements: return settings.readAcknowledgements
+        case .abstract, .body:
+            if case .reference = block.kind {
+                return settings.readReferences
+            }
+            return true
+        }
+    }
+
     private nonisolated static func buildSpeechScript(
         paper: Paper,
         settings: SpeechSettings,
-        cacheURL: URL
+        mathVerbalizer: FoundationModelsMathVerbalizer,
+        tableSummarizer: FoundationModelsTableSummarizer
     ) async -> [Utterance] {
-        let verbalizer = FoundationModelsMathVerbalizer(cacheFileURL: cacheURL)
-        let builder = SpeechScriptBuilder(settings: settings, verbalizer: verbalizer)
+        let cachedMath = CachedOnlyMathVerbalizer(base: mathVerbalizer)
+        let cachedTable = CachedOnlyTableSummarizer(base: tableSummarizer)
+        let builder = SpeechScriptBuilder(
+            settings: settings,
+            verbalizer: cachedMath,
+            tableSummarizer: cachedTable
+        )
         return await builder.build(paper: paper)
     }
 
@@ -729,5 +999,21 @@ final class PlaybackController {
             result[block.id] = activeHeading
         }
         return result
+    }
+}
+
+private struct CachedOnlyMathVerbalizer: MathVerbalizer {
+    let base: FoundationModelsMathVerbalizer
+
+    func verbalize(latex: String, context: String) async -> String? {
+        await base.cachedExplanation(latex: latex, context: context)
+    }
+}
+
+private struct CachedOnlyTableSummarizer: TableSummarizer {
+    let base: FoundationModelsTableSummarizer
+
+    func summarize(table: Table, context: String) async -> String? {
+        await base.cachedSummary(table: table, context: context)
     }
 }

@@ -23,6 +23,40 @@ private struct StubMathVerbalizer: MathVerbalizer {
     }
 }
 
+private actor SpyMathVerbalizer: MathVerbalizer {
+    private(set) var calls: [(latex: String, context: String)] = []
+    let response: String?
+
+    init(response: String?) {
+        self.response = response
+    }
+
+    func verbalize(latex: String, context: String) async -> String? {
+        calls.append((latex, context))
+        return response
+    }
+
+    func callCount() -> Int { calls.count }
+    func lastCall() -> (latex: String, context: String)? { calls.last }
+}
+
+private actor SpyTableSummarizer: TableSummarizer {
+    private(set) var calls: [(table: Table, context: String)] = []
+    let response: String?
+
+    init(response: String?) {
+        self.response = response
+    }
+
+    func summarize(table: Table, context: String) async -> String? {
+        calls.append((table, context))
+        return response
+    }
+
+    func callCount() -> Int { calls.count }
+    func lastCall() -> (table: Table, context: String)? { calls.last }
+}
+
 // MARK: - LatexSpeech Tests
 
 @Suite("LatexSpeech")
@@ -312,7 +346,7 @@ struct SpeechScriptBuilderTests {
         #expect(rowByRow[1].start?.row == 2)
         #expect(rowByRow[1].spokenText.lowercased() == "sast.")
         #expect(rowByRow[2].start?.row == 3)
-        #expect(rowByRow[2].spokenText == "Semgrep: Language C sharp 0.0, Language Java 3.92, Macro F 1 5.90.")
+        #expect(rowByRow[2].spokenText == "Semgrep: Language C sharp 0.0, Language Java 3.92, Macro F 1: 5.90.")
         #expect(!rowByRow[2].spokenText.contains("Python"))
         #expect(rowByRow[3].start?.row == 4)
         #expect(rowByRow[3].spokenText.contains("Language Java 86.13"))
@@ -436,5 +470,143 @@ struct ModelNameTests {
         #expect(TextNormalizer.normalize("Desc2Fix works").contains("Desc 2 Fix"))
         #expect(TextNormalizer.normalize("results 3–5 hold").contains("3 to 5"))
         #expect(TextNormalizer.normalize("F1 score").contains("F 1"))
+    }
+}
+
+@Suite("Narration modes")
+struct NarrationModeTests {
+    @Test("Formula .explain uses verbalizer with surrounding context; .literal ignores it; inline stays literal")
+    func formulaExplainVsLiteral() async {
+        let latex = #"\mathcal{L}_{\text{SFT}}=-\frac{1}{n}\sum_{i=1}^{n}\log P(r_{i}^{+}\mid x_{i};\theta)"#
+        let paper = Paper(
+            title: "",
+            source: .arxivHTML,
+            blocks: [
+                Block(id: "p1", kind: .paragraph([.text("We first train with supervised fine-tuning using "), .math(latex: "r_i^+", fallbackText: "rᵢ⁺"), .text(".")])),
+                Block(id: "eq2", kind: .equation(Equation(latex: latex, number: "(2)"))),
+                Block(id: "p2", kind: .paragraph([.text("Here n is the number of valid reasoning chains.")])),
+            ]
+        )
+
+        let explanation = "The SFT loss averages the negative log-probability of the valid reasoning over the n samples."
+        let explainSpy = SpyMathVerbalizer(response: explanation)
+        var explainSettings = SpeechSettings()
+        explainSettings.formulaMode = .explain
+
+        let explained = await SpeechScriptBuilder(settings: explainSettings, verbalizer: explainSpy).build(paper: paper)
+        #expect(await explainSpy.callCount() == 1) // inline r_i^+ did NOT call verbalizer
+        let call = await explainSpy.lastCall()
+        #expect(call?.latex == latex)
+        #expect(call?.context.contains("supervised fine-tuning") == true)
+        #expect(call?.context.contains("number of valid reasoning chains") == true)
+
+        let p1Utterance = explained.first { $0.blockID == "p1" }!
+        #expect(p1Utterance.spokenText.contains("r sub i superscript plus"))
+
+        let eqUtterance = explained.first { $0.blockID == "eq2" }!
+        #expect(eqUtterance.spokenText == "Equation 2: \(explanation)")
+
+        // .literal never calls verbalizer and reads literal rules
+        let literalSpy = SpyMathVerbalizer(response: explanation)
+        var literalSettings = SpeechSettings()
+        literalSettings.formulaMode = .literal
+
+        let literal = await SpeechScriptBuilder(settings: literalSettings, verbalizer: literalSpy).build(paper: paper)
+        #expect(await literalSpy.callCount() == 0)
+        let literalEq = literal.first { $0.blockID == "eq2" }!
+        #expect(literalEq.spokenText.hasPrefix("Equation 2: "))
+        #expect(literalEq.spokenText.contains("minus 1 over n"))
+
+        // nil verbalizer and nil return fall back to literal rules
+        let nilVerbalizer = await SpeechScriptBuilder(settings: explainSettings, verbalizer: nil).build(paper: paper)
+        #expect(nilVerbalizer.first { $0.blockID == "eq2" }?.spokenText == literalEq.spokenText)
+
+        let nilResponse = await SpeechScriptBuilder(settings: explainSettings, verbalizer: SpyMathVerbalizer(response: nil)).build(paper: paper)
+        #expect(nilResponse.first { $0.blockID == "eq2" }?.spokenText == literalEq.spokenText)
+    }
+
+    @Test("Table .summary places summary sentences after caption with nil highlight; nil falls back to captionOnly")
+    func tableSummaryAndFallbacks() async {
+        let table = Table(
+            label: "Table 1",
+            caption: [.text("Macro F1 scores (%) across models. "), .math(latex: #"\dagger"#, fallbackText: "†"), .text(" denotes significance.")],
+            rows: [
+                [TableCell(content: [.text("Model")], isHeader: true), TableCell(content: [.text("Macro-F1")], isHeader: true)],
+                [TableCell(content: [.text("R2Vul-7B")]), TableCell(content: [.math(latex: #"81.5^{\dagger}"#, fallbackText: "81.5†")])],
+            ],
+            headerRowCount: 1
+        )
+        let paper = Paper(
+            title: "",
+            source: .arxivHTML,
+            blocks: [
+                Block(id: "p1", kind: .paragraph([.text("Table 1 compares vulnerability detection models.")])),
+                Block(id: "t1", kind: .table(table)),
+                Block(id: "p2", kind: .paragraph([.text("Larger models consistently improve macro F1.")])),
+            ]
+        )
+
+        let summaryText = "R 2 Vul leads every size class, reaching 81.5 macro F 1 at 7 billion parameters. It beats the strongest baseline by over 6 points."
+        let spy = SpyTableSummarizer(response: summaryText)
+        var summarySettings = SpeechSettings()
+        summarySettings.tableMode = .summary
+
+        let script = await SpeechScriptBuilder(settings: summarySettings, tableSummarizer: spy).build(paper: paper)
+        #expect(await spy.callCount() == 1)
+        let call = await spy.lastCall()
+        #expect(call?.context.contains("Table 1 compares") == true)
+        #expect(call?.context.contains("Larger models") == true)
+
+        let tableUtterances = script.filter { $0.blockID == "t1" }
+        #expect(tableUtterances.count == 3)
+        // Caption utterance has caption highlight (row == nil, inline != nil) and no "dagger"
+        #expect(tableUtterances[0].spokenText.hasPrefix("Table 1:"))
+        #expect(!tableUtterances[0].spokenText.contains("dagger"))
+        #expect(tableUtterances[0].start?.row == nil)
+        #expect(tableUtterances[0].start != nil)
+        // Summary utterances highlight whole table block (start == nil && end == nil)
+        #expect(tableUtterances[1].kind == .table)
+        #expect(tableUtterances[1].start == nil && tableUtterances[1].end == nil)
+        #expect(tableUtterances[1].spokenText == "R 2 Vul leads every size class, reaching 81.5 macro F 1 at 7 billion parameters.")
+        #expect(tableUtterances[2].kind == .table)
+        #expect(tableUtterances[2].start == nil && tableUtterances[2].end == nil)
+        #expect(tableUtterances[2].spokenText == "It beats the strongest baseline by over 6 points.")
+
+        // nil summarizer / nil response -> caption only
+        let nilSummarizerScript = await SpeechScriptBuilder(settings: summarySettings, tableSummarizer: nil).build(paper: paper)
+        #expect(nilSummarizerScript.filter { $0.blockID == "t1" }.count == 1)
+
+        let nilResponseScript = await SpeechScriptBuilder(settings: summarySettings, tableSummarizer: SpyTableSummarizer(response: nil)).build(paper: paper)
+        #expect(nilResponseScript.filter { $0.blockID == "t1" }.count == 1)
+
+        // .captionOnly and .rowByRow ignore tableSummarizer
+        let ignoredSpy = SpyTableSummarizer(response: summaryText)
+        var captionSettings = SpeechSettings()
+        captionSettings.tableMode = .captionOnly
+        _ = await SpeechScriptBuilder(settings: captionSettings, tableSummarizer: ignoredSpy).build(paper: paper)
+        #expect(await ignoredSpy.callCount() == 0)
+
+        var rowSettings = SpeechSettings()
+        rowSettings.tableMode = .rowByRow
+        let rowScript = await SpeechScriptBuilder(settings: rowSettings, tableSummarizer: ignoredSpy).build(paper: paper)
+        #expect(await ignoredSpy.callCount() == 0)
+        #expect(rowScript.filter { $0.blockID == "t1" }.count == 2)
+    }
+
+    @Test("Kokoro-friendly cleanup strips daggers and section symbols")
+    func kokoroSymbolCleanup() {
+        #expect(TextNormalizer.normalize("See §3.2 and § 4 for details.") == "See Section 3.2 and Section 4 for details.")
+        #expect(!TextNormalizer.normalize("Score 86.13† vs −1.5").contains("†"))
+        #expect(TextNormalizer.normalize("Score 86.13† vs −1.5") == "Score 86.13 versus minus 1.5")
+    }
+}
+
+@Suite("Listening fixes")
+struct ListeningFixTests {
+    @Test("Spaced slash becomes a pause, word slash a space")
+    func slashes() {
+        let s = TextNormalizer.normalize("Qwen2.5-0.5B / R2Vul and/or CLS")
+        #expect(!s.contains("/"), "got: \(s)")
+        #expect(s.contains("and or"), "got: \(s)")
     }
 }

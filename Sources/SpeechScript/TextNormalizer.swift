@@ -94,6 +94,7 @@ public enum TextNormalizer {
         ("∑", " sum "),
         ("∏", " product "),
         ("√", " square root of "),
+        ("−", " minus "),
         ("->", " to "),
         ("<-", " from "),
         ("<=", " less than or equal to "),
@@ -123,6 +124,10 @@ public enum TextNormalizer {
         // 1b. snake_case identifiers -> spaced words ("item_num" -> "item num")
         rules.append(RegexReplacement(#"(?<=[A-Za-z0-9])_+(?=[A-Za-z0-9])"#, template: " "))
 
+        // 1b2. Slashes: "Qwen 2.5 / R2Vul" -> "Qwen 2.5, R2Vul"; "and/or" -> "and or".
+        rules.append(RegexReplacement(#"\s+/\s+"#, template: ", "))
+        rules.append(RegexReplacement(#"(?<=[A-Za-z])/(?=[A-Za-z])"#, template: " "))
+
         // 1c. Model names: "Qwen2.5-0.5B" -> "Qwen 2.5, 0.5B" (size suffix expanded by rule 5),
         //     "GPT4" -> "GPT 4". Runs before ranges so the hyphen is not read as "to".
         rules.append(RegexReplacement(#"\b([A-Za-z]{2,})(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?[BMKbmk])\b"#, template: "$1 $2, $3"))
@@ -139,6 +144,10 @@ public enum TextNormalizer {
         for rule in abbreviationRules {
             rules.append(RegexReplacement(rule.pattern, template: rule.replacement))
         }
+
+        // Section sign before numbers: "§3.2" or "§ 3.2" -> "Section 3.2"
+        rules.append(RegexReplacement(#"§\s*(?=\d)"#, template: "Section "))
+        rules.append(RegexReplacement(#"§"#, template: ""))
 
         // Clean "Equation (3)" -> "Equation 3"
         rules.append(RegexReplacement(#"\b(Equation|Equations|Figure|Figures|Table|Tables|Section|Sections)\s+\((\d+(?:\.\d+)*)\)"#,
@@ -207,10 +216,16 @@ public enum TextNormalizer {
     public static func normalize(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
 
-        // Normalize non-breaking spaces
+        // Normalize non-breaking spaces, zero-width chars, non-breaking hyphens, and footnote daggers
         var current = text
             .replacingOccurrences(of: "\u{00A0}", with: " ")
             .replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: "\u{200B}", with: "")
+            .replacingOccurrences(of: "\u{2061}", with: "")
+            .replacingOccurrences(of: "\u{2063}", with: "")
+            .replacingOccurrences(of: "\u{2011}", with: "-")
+            .replacingOccurrences(of: "†", with: "")
+            .replacingOccurrences(of: "‡", with: "")
 
         for rule in pipeline {
             let ns = current as NSString
