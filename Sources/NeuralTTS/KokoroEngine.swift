@@ -178,7 +178,7 @@ private actor KokoroWorker {
         lexicon: Lexicon
     ) async throws -> SynthesizedAudio {
         let mgr = try await ensureLoadedManager()
-        let rewritten = try await prepareAcronyms(in: lexicon.apply(to: text), manager: mgr)
+        let rewritten = await preparePronunciations(in: try await prepareAcronyms(in: lexicon.apply(to: text), manager: mgr), manager: mgr)
         let chunks = TextChunker.split(rewritten, maxCharacters: Self.maxChunkCharacters)
         let sampleRate = Double(KokoroAneConstants.sampleRate)
 
@@ -210,14 +210,46 @@ private actor KokoroWorker {
 
     func phonemes(for text: String) async throws -> String {
         let mgr = try await ensureLoadedManager()
-        let prepared = try await prepareAcronyms(in: text, manager: mgr)
+        let prepared = await preparePronunciations(in: try await prepareAcronyms(in: text, manager: mgr), manager: mgr)
         return try await mgr.englishPhonemes(for: prepared)
     }
 
     // MARK: Acronyms
 
     private var letterPhonemes: [Character: String] = [:]
+    /// One merged custom lexicon for FluidAudio: acronyms, derived inflections, heteronym tokens.
     private var acronymLexicon: [String: String] = [:]
+    private var misaki: MisakiLexicon?
+    /// `PAPERVOICE_PRONUNCIATION_FIXES=off` (read when the engine is created) disables the fixes, to compare.
+    private let pronunciationFixesEnabled =
+        ProcessInfo.processInfo.environment["PAPERVOICE_PRONUNCIATION_FIXES"] != "off"
+
+    /// Loads Misaki's lexicon once (lazily), so unknown inflections can be derived from stems.
+    private func misakiLexicon() -> MisakiLexicon {
+        if let misaki { return misaki }
+        let url = modelDirectory.appendingPathComponent(Repo.kokoro.folderName, isDirectory: true)
+            .appendingPathComponent("us_lexicon_cache.json")
+        let loaded = MisakiLexicon.load(from: url)
+        misaki = loaded
+        return loaded
+    }
+
+    /// Gives heteronyms their part-of-speech reading and derives missing inflections (see
+    /// `PronunciationFixes`), registering the results in the custom lexicon.
+    private func preparePronunciations(in text: String, manager mgr: KokoroAneManager) async -> String {
+        guard pronunciationFixesEnabled else { return text }
+        let lex = misakiLexicon()
+        let out = PronunciationFixes.rewrite(
+            text, heteronyms: .bundled, lookup: { lex.phonemes(for: $0) },
+            canDerive: !lex.isEmpty, existing: acronymLexicon)
+        var added = false
+        for (k, v) in out.entries where acronymLexicon[k] != v {
+            acronymLexicon[k] = v
+            added = true
+        }
+        if added { await mgr.setEnglishCustomLexicon(acronymLexicon) }
+        return out.text
+    }
     static let acronymStyle: AcronymPhonemes.Style =
         ProcessInfo.processInfo.environment["PAPERVOICE_ACRONYM_STYLE"] == "all" ? .secondaryOnAll : .secondaryOnFirst
 

@@ -26,7 +26,7 @@ let package = Package(
         .target(name: "EPUBImport", dependencies: ["PaperModel", "SwiftSoup", "ArxivImport"]),
         .target(name: "PDFImport", dependencies: ["PaperModel"]),
         .target(name: "SpeechScript", dependencies: ["PaperModel"]),
-        .target(name: "NeuralTTS", dependencies: ["PaperModel", "FluidAudio"]),
+        .target(name: "NeuralTTS", dependencies: ["PaperModel", "FluidAudio"], exclude: ["README.md"], resources: [.process("Resources")]),
         .target(name: "PaperQA", dependencies: ["PaperModel", "SpeechScript"]),
         .target(name: "GeminiClient", dependencies: ["PaperModel", "PaperQA"]),
         .target(

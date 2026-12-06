@@ -14,6 +14,11 @@ This product includes third-party software under its own license:
   FluidAudio   https://github.com/FluidInference/FluidAudio   Apache-2.0
   SwiftSoup    https://github.com/scinfu/SwiftSoup            MIT
   SwiftMath    https://github.com/mgriebling/SwiftMath        MIT
+  Misaki       https://github.com/hexgrad/misaki              Apache-2.0
 
 Speech models (such as Kokoro-82M) are downloaded on first use and are
 covered by their own licenses.
+
+The suffix rules and part-of-speech pronunciations in Sources/NeuralTTS are derived
+from Misaki (misaki/en.py and misaki/data/us_gold.json),
+licensed under Apache-2.0.
