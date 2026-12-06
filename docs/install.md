@@ -1,5 +1,7 @@
 # Installing PaperVoice
 
+A shorter version of this guide is on the website: [papervoice-app.github.io/install](https://papervoice-app.github.io/install/).
+
 PaperVoice is not on the App Store. You install it with your own free Apple ID, which signs apps for 7 days at a time. You need an iPhone or iPad on iOS or iPadOS 26 or later, and a computer for the first install.
 
 | Your computer | Guide |

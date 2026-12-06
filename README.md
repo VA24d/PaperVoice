@@ -10,7 +10,8 @@
 <p align="center">Research papers and books, read aloud on your iPhone and iPad.</p>
 
 <p align="center">
-<a href="docs/install.md">Install</a> ·
+<a href="https://papervoice-app.github.io">Website</a> ·
+<a href="https://papervoice-app.github.io/install/">Install</a> ·
 <a href="https://github.com/papervoice-app/PaperVoice/releases">Releases</a> ·
 <a href="docs/kokoro-sample-r2vul.m4a">Voice sample</a> ·
 <a href="docs/spec.md">Design spec</a>
@@ -76,6 +77,8 @@ Listen to [41 seconds of the voice](docs/kokoro-sample-r2vul.m4a) reading a head
 
 ## Installing
 
+The [install page](https://papervoice-app.github.io/install/) walks through it step by step. The guides below cover every option in detail.
+
 * **Mac:** [docs/install-mac.md](docs/install-mac.md). Use SideStore or AltStore, or build with Xcode and let the Mac renew the app over Wi-Fi.
 * **Windows:** [docs/install-windows.md](docs/install-windows.md). Use SideStore, AltStore or Sideloadly.
 * **Already have SideStore or AltStore?** Add this source, then tap **Get**:
@@ -138,6 +141,10 @@ Releases are built by GitHub Actions: push a `v*` tag and `.github/workflows/rel
 | `App/` | SwiftUI app, XcodeGen project, deploy, IPA, icon and release scripts |
 
 The app icon is an Icon Composer file, `App/Resources/AppIcon.icon`, with three Liquid Glass layers. Open it in Icon Composer (Xcode > Open Developer Tool) to adjust the glass.
+
+## Privacy
+
+No accounts, analytics or ads. Your library stays on your device, and the network is used only when you import from a link, look up similar papers or pick Gemini. Details: [privacy policy](https://papervoice-app.github.io/privacy/).
 
 ## License
 

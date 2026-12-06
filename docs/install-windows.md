@@ -1,5 +1,7 @@
 # Installing PaperVoice from Windows
 
+A shorter version of this guide is on the website: [papervoice-app.github.io/install](https://papervoice-app.github.io/install/).
+
 Xcode only runs on macOS, so on Windows you install the prebuilt app from the [releases page](https://github.com/papervoice-app/PaperVoice/releases). Pick one option.
 
 | Option | You need | Renewal every 7 days |

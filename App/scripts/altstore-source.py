@@ -22,7 +22,7 @@ source = {
     "identifier": f"io.github.{owner.lower()}.papervoice",
     "subtitle": "Listen to research papers and books.",
     "iconURL": f"{raw}/docs/images/icon-light.png",
-    "website": f"https://github.com/{repo}",
+    "website": "https://papervoice-app.github.io",
     "tintColor": "#3B82F6",
     "apps": [
         {

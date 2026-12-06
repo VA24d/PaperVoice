@@ -1,5 +1,7 @@
 # Installing PaperVoice from a Mac
 
+A shorter version of this guide is on the website: [papervoice-app.github.io/install](https://papervoice-app.github.io/install/).
+
 Pick one option. 1 and 2 put an app store on the iPhone that renews PaperVoice for you. 3 builds the app from source, and 4 lets the Mac renew it over Wi-Fi.
 
 | Option | You need | Renewal every 7 days |

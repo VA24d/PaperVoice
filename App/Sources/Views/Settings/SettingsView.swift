@@ -20,6 +20,7 @@ struct SettingsView: View {
             topicsSection
             syncSection
             readerAppearanceSection
+            aboutSection
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
@@ -383,6 +384,35 @@ struct SettingsView: View {
                 Text("Pick any folder in iCloud Drive or On My Device. Papers, collections, and reading progress sync without paid iCloud entitlements.")
             }
         }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            LabeledContent("Version", value: appVersion)
+            Link(destination: URL(string: "https://papervoice-app.github.io")!) {
+                Label("Website", systemImage: "globe")
+            }
+            Link(destination: URL(string: "https://github.com/papervoice-app/PaperVoice")!) {
+                Label("Source Code", systemImage: "chevron.left.forwardslash.chevron.right")
+            }
+            Link(destination: URL(string: "https://papervoice-app.github.io/privacy/")!) {
+                Label("Privacy Policy", systemImage: "hand.raised")
+            }
+            Link(destination: URL(string: "https://github.com/papervoice-app/PaperVoice/blob/main/NOTICE")!) {
+                Label("Acknowledgements", systemImage: "doc.text")
+            }
+        } header: {
+            Text("About")
+        } footer: {
+            Text("PaperVoice by Vijay A. Free and open source under the Apache License 2.0, with a condition against AI training.")
+        }
+    }
+
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
     }
 
     private var readerAppearanceSection: some View {
