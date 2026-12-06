@@ -119,3 +119,12 @@ struct NeuralTTSTests {
         #expect(!audio.samples.isEmpty)
     }
 }
+
+@Test("AudioTrim removes edge silence and keeps a short pad")
+func audioTrimEdges() {
+    let sr = 1000.0
+    let samples = [Float](repeating: 0, count: 500) + [Float](repeating: 0.5, count: 100) + [Float](repeating: 0, count: 700)
+    let out = AudioTrim.trimSilence(samples, sampleRate: sr, keep: 0.04)
+    #expect(out.count == 100 + 2 * 40)
+    #expect(AudioTrim.trimSilence([Float](repeating: 0, count: 50), sampleRate: sr).isEmpty)
+}

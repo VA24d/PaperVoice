@@ -1,4 +1,5 @@
 import AVFoundation
+import NeuralTTS
 import Foundation
 import MediaPlayer
 import Observation
@@ -397,8 +398,10 @@ final class PlaybackController {
         let sampleRate = audio.sampleRate > 0 ? audio.sampleRate : 24_000
         try configureAudioGraphIfNeeded(sampleRate: sampleRate)
 
+        // Drop the engine's own edge padding so only `pauseAfter` separates utterances.
+        let speech = AudioTrim.trimSilence(audio.samples, sampleRate: sampleRate)
         let silenceFrames = max(0, Int(pauseAfter * sampleRate))
-        let totalFrames = max(1, audio.samples.count + silenceFrames)
+        let totalFrames = max(1, speech.count + silenceFrames)
 
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -412,9 +415,9 @@ final class PlaybackController {
 
         buffer.frameLength = AVAudioFrameCount(totalFrames)
         if let channelData = buffer.floatChannelData?[0] {
-            let speechCount = audio.samples.count
+            let speechCount = speech.count
             if speechCount > 0 {
-                audio.samples.withUnsafeBufferPointer { src in
+                speech.withUnsafeBufferPointer { src in
                     if let base = src.baseAddress {
                         channelData.update(from: base, count: speechCount)
                     }

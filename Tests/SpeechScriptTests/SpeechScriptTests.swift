@@ -352,7 +352,7 @@ struct SpeechScriptBuilderTests {
         }
 
         // Front matter brief: title + "By Alice and colleagues.", raw affiliation skipped
-        #expect(defaultScript[0].spokenText == "R2Vul: Reasoning Distillation.")
+        #expect(defaultScript[0].spokenText == "R 2 Vul: Reasoning Distillation.")
         #expect(defaultScript[1].spokenText == "By Alice and colleagues.")
         #expect(!defaultScript.contains { $0.spokenText.contains("University Affiliation") })
 
@@ -374,7 +374,7 @@ struct SpeechScriptBuilderTests {
         #expect(eq3.spokenText.hasPrefix("Equation 3: shown on screen"), "got: \(eq3.spokenText)")
 
         // Figure caption + Code listing
-        #expect(defaultScript.first { $0.blockID == "fig1" }?.spokenText == "Figure 1: Overview of R2Vul.")
+        #expect(defaultScript.first { $0.blockID == "fig1" }?.spokenText == "Figure 1: Overview of R 2 Vul.")
         #expect(defaultScript.first { $0.blockID == "code1" }?.spokenText == "Code listing")
 
         // Footnotes off by default
@@ -412,7 +412,7 @@ struct ReviewFixTests {
         let paper = Paper(title: "T", source: .arxivHTML, blocks: [Block(id: "b0", kind: .paragraph(cell + [.text(" wins.")]))])
         let script = await SpeechScriptBuilder(settings: SpeechSettings()).build(paper: paper)
         let body = script.first { $0.blockID == "b0" }?.spokenText ?? ""
-        #expect(body.contains("R2Vul wins"))
+        #expect(body.contains("R 2 Vul wins"))
         #expect(!body.contains("R2Vul1"))
         #expect(isFootnoteMark("†"))
         #expect(isFootnoteMark("1,2"))
@@ -423,5 +423,18 @@ struct ReviewFixTests {
     func snakeCase() {
         #expect(TextNormalizer.normalize("the item_num field").contains("item num"))
         #expect(TextNormalizer.normalize("avio_read").contains("avio read"))
+    }
+}
+
+@Suite("Model name normalization")
+struct ModelNameTests {
+    @Test("Model names with versions and sizes read naturally")
+    func modelNames() {
+        let q = TextNormalizer.normalize("Qwen2.5-0.5B / R2Vul")
+        #expect(q.contains("Qwen 2.5, 0.5 billion"), "got: \(q)")
+        #expect(q.contains("R 2 Vul"), "got: \(q)")
+        #expect(TextNormalizer.normalize("Desc2Fix works").contains("Desc 2 Fix"))
+        #expect(TextNormalizer.normalize("results 3–5 hold").contains("3 to 5"))
+        #expect(TextNormalizer.normalize("F1 score").contains("F 1"))
     }
 }

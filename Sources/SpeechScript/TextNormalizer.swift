@@ -123,6 +123,13 @@ public enum TextNormalizer {
         // 1b. snake_case identifiers -> spaced words ("item_num" -> "item num")
         rules.append(RegexReplacement(#"(?<=[A-Za-z0-9])_+(?=[A-Za-z0-9])"#, template: " "))
 
+        // 1c. Model names: "Qwen2.5-0.5B" -> "Qwen 2.5, 0.5B" (size suffix expanded by rule 5),
+        //     "GPT4" -> "GPT 4". Runs before ranges so the hyphen is not read as "to".
+        rules.append(RegexReplacement(#"\b([A-Za-z]{2,})(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?[BMKbmk])\b"#, template: "$1 $2, $3"))
+        rules.append(RegexReplacement(#"\b([A-Za-z]{2,})(\d+(?:\.\d+)?)(?=[\s,;:)/-]|$)"#, template: "$1 $2"))
+        // 1d. Names with an inner digit: "R2Vul" -> "R 2 Vul", "Desc2Fix" -> "Desc 2 Fix".
+        rules.append(RegexReplacement(#"\b([A-Za-z]+)(\d+)([A-Za-z]{2,})\b"#, template: "$1 $2 $3"))
+
         // 2. Special tech/metric tokens
         for rule in specialTermRules {
             rules.append(RegexReplacement(rule.pattern, template: rule.template))

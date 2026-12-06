@@ -55,7 +55,20 @@ public struct Utterance: Codable, Sendable, Hashable, Identifiable {
 }
 
 public enum TableReadingMode: String, Codable, Sendable, CaseIterable {
-    case captionOnly, rowByRow
+    /// "Table 1: <caption>"
+    case captionOnly
+    /// Caption, then a one- or two-sentence summary of what the table shows (needs a TableSummarizer;
+    /// falls back to captionOnly without one).
+    case summary
+    /// Caption, then every body row.
+    case rowByRow
+}
+
+public enum FormulaReadingMode: String, Codable, Sendable, CaseIterable {
+    /// Read the symbols: "L sub SFT equals minus 1 over n ..."
+    case literal
+    /// Say what the formula means in plain words (needs a MathVerbalizer; falls back to literal).
+    case explain
 }
 
 public struct SpeechSettings: Codable, Sendable, Hashable {
@@ -66,14 +79,39 @@ public struct SpeechSettings: Codable, Sendable, Hashable {
     public var readAcknowledgements = false
     public var readFigureCaptions = true
     public var readCode = false
-    public var tableMode: TableReadingMode = .captionOnly
+    public var tableMode: TableReadingMode = .summary
+    public var formulaMode: FormulaReadingMode = .explain
     public init() {}
+
+    // Tolerant decoding: settings saved by an older build (missing keys) keep their defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = SpeechSettings()
+        skipCitations = try c.decodeIfPresent(Bool.self, forKey: .skipCitations) ?? d.skipCitations
+        readFootnotes = try c.decodeIfPresent(Bool.self, forKey: .readFootnotes) ?? d.readFootnotes
+        readReferences = try c.decodeIfPresent(Bool.self, forKey: .readReferences) ?? d.readReferences
+        readAppendix = try c.decodeIfPresent(Bool.self, forKey: .readAppendix) ?? d.readAppendix
+        readAcknowledgements = try c.decodeIfPresent(Bool.self, forKey: .readAcknowledgements) ?? d.readAcknowledgements
+        readFigureCaptions = try c.decodeIfPresent(Bool.self, forKey: .readFigureCaptions) ?? d.readFigureCaptions
+        readCode = try c.decodeIfPresent(Bool.self, forKey: .readCode) ?? d.readCode
+        tableMode = (try? c.decodeIfPresent(TableReadingMode.self, forKey: .tableMode)) ?? d.tableMode
+        formulaMode = (try? c.decodeIfPresent(FormulaReadingMode.self, forKey: .formulaMode)) ?? d.formulaMode
+    }
 }
 
 /// Optional natural-language rewriter for math (e.g. Apple Foundation Models). Must be fast-failing:
 /// return nil when unavailable so rule-based verbalization is used.
+/// In `.explain` mode it returns what the formula means ("The SFT loss is the average negative
+/// log-probability of the valid reasoning, over the n training samples."), not a symbol-by-symbol read.
 public protocol MathVerbalizer: Sendable {
     func verbalize(latex: String, context: String) async -> String?
+}
+
+/// Optional table summarizer (e.g. Apple Foundation Models): one or two spoken sentences saying what the
+/// table shows ("R2Vul has the best macro F1 at every model size, up to 81.5 with the 7B model.").
+/// Return nil when unavailable; the script then reads the caption only.
+public protocol TableSummarizer: Sendable {
+    func summarize(table: Table, context: String) async -> String?
 }
 
 // MARK: - TTS engine

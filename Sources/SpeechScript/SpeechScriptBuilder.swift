@@ -225,7 +225,8 @@ private struct ScriptAccumulator {
                     spokenText: spoken,
                     start: posRange?.start,
                     end: posRange?.end,
-                    pauseAfter: isLastInBlock ? endPause : 0.15
+                    // Between sentences: ~0.3 s reads as a natural breath once engine padding is trimmed.
+                    pauseAfter: isLastInBlock ? endPause : 0.28
                 )
                 emittedSentence = true
             }
