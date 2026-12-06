@@ -35,6 +35,9 @@ struct BlockView: View {
     var onPencilTapSentence: ((String, TextPosition) -> Void)? = nil
     var onPencilStrokeRange: ((String, TextPosition, TextPosition) -> Void)? = nil
     var onEditAnnotation: ((Annotation) -> Void)? = nil
+    /// Opens the colour / note / remove menu for a highlight on a table cell or equation.
+    var onShowAnnotationMenu: ((Annotation) -> Void)? = nil
+    var onRemoveAnnotation: ((Annotation) -> Void)? = nil
     var onStartMultiBlockRange: ((Block) -> Void)? = nil
     var onFinishMultiBlockRange: ((Block) -> Void)? = nil
 
@@ -118,7 +121,7 @@ struct BlockView: View {
             } else if isCollapsibleHeading, let onToggleCollapse {
                 onToggleCollapse()
             } else if case .equation = block.kind, let existing = wholeBlockAnnotations.first {
-                onEditAnnotation?(existing)
+                (onShowAnnotationMenu ?? onEditAnnotation)?(existing)
             } else {
                 onTapPlay(block)
             }
@@ -308,7 +311,8 @@ struct BlockView: View {
                 isSearchMatch: isWholeBlockSearchMatch,
                 isCurrentSearchMatch: isCurrentWholeBlockSearchMatch,
                 onHighlightEquation: onHighlightWholeBlock.map { cb in { kind, openNote in cb(block, kind, openNote) } },
-                onSelectAnnotation: onEditAnnotation
+                onSelectAnnotation: onShowAnnotationMenu ?? onEditAnnotation,
+                onRemoveAnnotation: onRemoveAnnotation
             )
 
         case .table(let table):
@@ -327,7 +331,8 @@ struct BlockView: View {
                 currentSearchResultID: currentSearchResultID,
                 onOpenCrossRef: onOpenCrossRef,
                 onHighlightTableRegion: onHighlightTableRegion.map { cb in { region, kind, openNote in cb(block.id, region, kind, openNote) } },
-                onSelectAnnotation: onEditAnnotation,
+                onSelectAnnotation: onShowAnnotationMenu ?? onEditAnnotation,
+                onRemoveAnnotation: onRemoveAnnotation,
                 onHighlightCaptionRange: onHighlightTextRange.map { cb in { s, e, kind, openNote in cb(block.id, s, e, kind, openNote) } }
             )
 

@@ -923,6 +923,13 @@ struct ReaderView: View {
                 onEditAnnotation: { item in
                     noteEditorTarget = NoteEditorTarget(annotation: item)
                 },
+                onShowAnnotationMenu: { item in
+                    existingAnnotationPopover = ExistingAnnotationTarget(annotation: item)
+                },
+                onRemoveAnnotation: { item in
+                    annotationStore.deleteAnnotation(id: item.id, paper: paper)
+                    showToast("Highlight Removed")
+                },
                 onStartMultiBlockRange: { blk in
                     multiBlockStart = blk
                     showToast("Tap end block to complete highlight")
@@ -1012,6 +1019,12 @@ struct ReaderView: View {
     private func highlightSentenceAt(blockID: String, position: TextPosition, kind: AnnotationKind? = nil) {
         let pos = BlockTextPosition(blockID: blockID, position: position)
         guard let anchor = SentenceRangeResolver.sentenceAnchor(at: pos, in: paper) else { return }
+        // Double-tapping a sentence that is already highlighted opens its menu (colour, note, remove)
+        // instead of stacking a second highlight on top.
+        if let existing = paperAnnotations.first(where: { $0.anchor.start == anchor.start && $0.anchor.end == anchor.end }) {
+            existingAnnotationPopover = ExistingAnnotationTarget(annotation: existing)
+            return
+        }
         annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
         showToast("Sentence Highlighted")
     }

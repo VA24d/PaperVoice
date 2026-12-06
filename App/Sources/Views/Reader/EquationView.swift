@@ -14,6 +14,7 @@ struct EquationView: View {
     var isCurrentSearchMatch: Bool = false
     var onHighlightEquation: ((AnnotationKind?, Bool) -> Void)? = nil
     var onSelectAnnotation: ((Annotation) -> Void)? = nil
+    var onRemoveAnnotation: ((Annotation) -> Void)? = nil
 
     private var primaryAnnotation: Annotation? {
         blockAnnotations.first
@@ -56,6 +57,14 @@ struct EquationView: View {
                         onSelectAnnotation?(primary)
                     } label: {
                         Label("Edit Highlight & Note", systemImage: "square.and.pencil")
+                    }
+
+                    if let onRemoveAnnotation {
+                        Button(role: .destructive) {
+                            onRemoveAnnotation(primary)
+                        } label: {
+                            Label("Remove Highlight", systemImage: "trash")
+                        }
                     }
                 } else {
                     Button {

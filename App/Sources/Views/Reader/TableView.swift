@@ -19,6 +19,7 @@ struct TableView: View {
     let onOpenCrossRef: (String) -> Void
     var onHighlightTableRegion: ((TableCellRange, AnnotationKind?, Bool) -> Void)? = nil
     var onSelectAnnotation: ((Annotation) -> Void)? = nil
+    var onRemoveAnnotation: ((Annotation) -> Void)? = nil
     var onHighlightCaptionRange: ((TextPosition, TextPosition, AnnotationKind?, Bool) -> Void)? = nil
 
     @State private var rangeStartCell: (row: Int, col: Int)? = nil
@@ -244,6 +245,14 @@ struct TableView: View {
                         onSelectAnnotation?(existing)
                     } label: {
                         Label("Edit Cell Highlight & Note", systemImage: "square.and.pencil")
+                    }
+
+                    if let onRemoveAnnotation {
+                        Button(role: .destructive) {
+                            onRemoveAnnotation(existing)
+                        } label: {
+                            Label("Remove Highlight", systemImage: "trash")
+                        }
                     }
                 }
 
