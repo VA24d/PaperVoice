@@ -1,5 +1,6 @@
 import Annotations
 import PaperModel
+import PDFKit
 import SwiftUI
 import UIKit
 
@@ -37,6 +38,7 @@ struct ReaderView: View {
 
     @State private var showingOutline = false
     @State private var showingAsk = false
+    @State private var showingSimilar = false
     @State private var askSeededBlock: Block?
     @State private var flashedBlockID: String?
     @State private var flashTask: Task<Void, Never>?
@@ -44,6 +46,13 @@ struct ReaderView: View {
     @State private var showingAppearance = false
     @State private var showingSettings = false
     @State private var pdfSheetPage: PDFPageSelection?
+    @State private var contentMode: ReaderContentMode = .reader
+    @State private var topVisibleBlockIDs: Set<String> = []
+    @State private var visiblePDFPage = 0
+    @State private var pdfStartPage = 0
+    @State private var inferredPages: [String: Int] = [:]
+    @State private var didInferPages = false
+    @State private var followNonce = 0
     @State private var isAutoScrollPaused = false
     @State private var fallbackBannerDismissed = false
     @State private var didAutoStart = false
@@ -129,6 +138,69 @@ struct ReaderView: View {
 
     private var hasOriginalPDF: Bool {
         paper.source != .epub && FileManager.default.fileExists(atPath: libraryStore.originalPDFURL(for: paper.id).path)
+    }
+
+    private var fullScreen: ReaderFullScreen { ReaderFullScreen.shared }
+    private var isFullScreen: Bool { fullScreen.isActive }
+    private var isPDFMode: Bool { contentMode == .pdf && hasOriginalPDF }
+
+    private var pdfFileURL: URL {
+        let annotated = annotationStore.annotatedPDFURL(for: paper.id)
+        if FileManager.default.fileExists(atPath: annotated.path) { return annotated }
+        return libraryStore.originalPDFURL(for: paper.id)
+    }
+
+    private func toggleFullScreen() {
+        withAnimation(.easeInOut(duration: 0.25)) { fullScreen.isActive.toggle() }
+    }
+
+    /// First block on screen in reading order (top of the reader).
+    private var topVisibleBlockID: String? {
+        paper.blocks.first(where: { topVisibleBlockIDs.contains($0.id) })?.id
+    }
+
+    private func pageOf(blockID: String) -> Int? {
+        PDFPageMapping.pageIndex(forBlockID: blockID, in: paper.blocks, inferred: inferredPages)
+    }
+
+    /// Papers imported before blocks carried a page get one from the PDF's own text.
+    private func inferPagesIfNeeded() {
+        guard !didInferPages else { return }
+        didInferPages = true
+        let missing = paper.blocks.contains { $0.pageIndex == nil && PDFPageMapping.searchSnippet(for: $0) != nil }
+        guard missing, let doc = PDFDocument(url: libraryStore.originalPDFURL(for: paper.id)) else { return }
+        let texts = (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
+        inferredPages = PDFPageMapping.inferPageIndices(blocks: paper.blocks, pageTexts: texts)
+    }
+
+    private func switchContentMode(to mode: ReaderContentMode, proxy: ScrollViewProxy) {
+        guard mode != contentMode else { return }
+        if mode == .pdf {
+            inferPagesIfNeeded()
+            let speaking = playback.paper?.id == paper.id && playback.isPlaying
+            let anchorID = (speaking ? playback.currentBlockID : nil) ?? topVisibleBlockID
+            pdfStartPage = anchorID.flatMap(pageOf(blockID:)) ?? 0
+            visiblePDFPage = pdfStartPage
+            withAnimation(.easeInOut(duration: 0.2)) { contentMode = .pdf }
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) { contentMode = .reader }
+            if let id = PDFPageMapping.firstBlockID(onPage: visiblePDFPage, in: paper.blocks, inferred: inferredPages) {
+                let didExpand = expandSectionsContaining(blockID: id, includeSelfIfHeading: true)
+                scrollToBlock(id, anchor: .top, proxy: proxy, didExpand: didExpand)
+            }
+        }
+    }
+
+    private var pdfFollowTarget: PDFFollowTarget? {
+        guard playback.paper?.id == paper.id,
+              let utterance = playback.currentUtterance,
+              let page = pageOf(blockID: utterance.blockID) else { return nil }
+        return PDFFollowTarget(
+            page: page,
+            sentence: utterance.spokenText,
+            mayScroll: !isAutoScrollPaused,
+            nonce: followNonce
+        )
     }
 
     private var activePaper: Paper {
@@ -268,7 +340,7 @@ struct ReaderView: View {
                         .ignoresSafeArea()
 
                     VStack(spacing: 0) {
-                        if showingFindBar {
+                        if showingFindBar && !isPDFMode {
                             InPaperFindBar(
                                 query: $findQuery,
                                 options: $findOptions,
@@ -326,6 +398,7 @@ struct ReaderView: View {
                                         segmentView(segment, proxy: proxy)
                                     }
                                 }
+                                .scrollTargetLayout()
                                 .animation(.easeInOut(duration: 0.25), value: activeFocusBlockID)
                             }
                             .frame(maxWidth: 680, alignment: .leading)
@@ -333,6 +406,17 @@ struct ReaderView: View {
                             .padding(.top, 12)
                             .padding(.bottom, 120)
                             .frame(maxWidth: .infinity)
+                            .background {
+                                // Empty space (margins, gaps) brings the chrome back from full screen.
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        if isFullScreen { toggleFullScreen() }
+                                    }
+                            }
+                        }
+                        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.2) { ids in
+                            topVisibleBlockIDs = Set(ids)
                         }
                         .onScrollPhaseChange { _, newPhase in
                             if newPhase == .interacting && playback.isPlaying {
@@ -345,6 +429,24 @@ struct ReaderView: View {
                             guard !isAutoScrollPaused, pendingJumpBlockID == nil else { return }
                             scrollToBlock(newBlockID, anchor: .center, proxy: proxy, didExpand: didExpand)
                         }
+                    }
+                    .opacity(isPDFMode ? 0 : 1)
+                    .allowsHitTesting(!isPDFMode)
+                    .accessibilityHidden(isPDFMode)
+
+                    if isPDFMode {
+                        EmbeddedPDFView(
+                            url: pdfFileURL,
+                            initialPage: pdfStartPage,
+                            follow: pdfFollowTarget,
+                            onPageChange: { visiblePDFPage = $0 },
+                            onUserScroll: {
+                                if playback.isPlaying { isAutoScrollPaused = true }
+                            },
+                            onTap: { toggleFullScreen() }
+                        )
+                        .ignoresSafeArea(edges: isFullScreen ? .all : .bottom)
+                        .transition(.opacity)
                     }
 
                     GlassEffectContainer(spacing: 8) {
@@ -363,8 +465,12 @@ struct ReaderView: View {
                            let blockID = playback.currentBlockID {
                             Button {
                                 isAutoScrollPaused = false
-                                let didExpand = expandSectionsContaining(blockID: blockID, includeSelfIfHeading: true)
-                                scrollToBlock(blockID, anchor: .center, proxy: proxy, didExpand: didExpand)
+                                if isPDFMode {
+                                    followNonce += 1
+                                } else {
+                                    let didExpand = expandSectionsContaining(blockID: blockID, includeSelfIfHeading: true)
+                                    scrollToBlock(blockID, anchor: .center, proxy: proxy, didExpand: didExpand)
+                                }
                             } label: {
                                 Label("Jump to Current", systemImage: "arrow.down.to.line")
                                     .font(.caption.weight(.semibold))
@@ -374,7 +480,10 @@ struct ReaderView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
 
-                        MiniPlayerBar(playback: playback)
+                        if !isFullScreen {
+                            MiniPlayerBar(playback: playback)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
                     }
                 }
@@ -398,7 +507,30 @@ struct ReaderView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarVisibility(isFullScreen ? .hidden : .automatic, for: .navigationBar)
+            .statusBarHidden(isFullScreen)
+            .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
+            .background {
+                // Lives outside the toolbar so the shortcut still works while the toolbar is hidden.
+                Button("Toggle Full Screen") { toggleFullScreen() }
+                    .keyboardShortcut("f", modifiers: [.control, .command])
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
             .toolbar {
+                if hasOriginalPDF {
+                    ToolbarItem(placement: .principal) {
+                        Picker("View", selection: Binding(
+                            get: { contentMode },
+                            set: { switchContentMode(to: $0, proxy: proxy) }
+                        )) {
+                            ForEach(ReaderContentMode.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: horizontalSizeClass == .regular ? 180 : 130)
+                    }
+                }
                 if horizontalSizeClass == .regular {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button {
@@ -408,15 +540,12 @@ struct ReaderView: View {
                         }
                         .accessibilityLabel("Outline")
 
-                        if hasOriginalPDF {
-                            Button {
-                                let page = currentBlockPageIndex ?? 0
-                                pdfSheetPage = PDFPageSelection(pageIndex: page)
-                            } label: {
-                                Image(systemName: "doc.text.magnifyingglass")
-                            }
-                            .accessibilityLabel("Show Original PDF")
+                        Button {
+                            toggleFullScreen()
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
                         }
+                        .accessibilityLabel("Full Screen")
                     }
                     ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 }
@@ -506,15 +635,16 @@ struct ReaderView: View {
                             Button("Outline", systemImage: "list.bullet.indent") {
                                 showingOutline = true
                             }
-                            if hasOriginalPDF {
-                                Button("Show Original PDF", systemImage: "doc.text.magnifyingglass") {
-                                    pdfSheetPage = PDFPageSelection(pageIndex: currentBlockPageIndex ?? 0)
-                                }
+                            Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                                toggleFullScreen()
                             }
                             Button("Reading Appearance", systemImage: "textformat.size") {
                                 showingAppearance = true
                             }
                             Divider()
+                        }
+                        Button("Similar Papers", systemImage: "sparkles.rectangle.stack") {
+                            showingSimilar = true
                         }
                         Menu("Highlight Color", systemImage: "paintpalette") {
                             ForEach(AnnotationColor.allCases) { color in
@@ -675,6 +805,9 @@ struct ReaderView: View {
                 )
                 .presentationCompactAdaptation(.popover)
             }
+            .sheet(isPresented: $showingSimilar) {
+                SimilarPapersView(paper: paper, libraryStore: libraryStore, linkService: LinkImportService.shared)
+            }
             .sheet(item: $noteEditorTarget) { target in
                 NoteEditorSheet(
                     excerpt: target.annotation.anchor.textQuote.exact,
@@ -777,6 +910,7 @@ struct ReaderView: View {
             )
         }
         .onDisappear {
+            fullScreen.isActive = false
             summaryService?.cancelAll()
             qaService?.stopGenerating()
             qaService?.stopSpeaking(resumePaperIfNeeded: false)
@@ -1707,6 +1841,12 @@ struct ReaderView: View {
                 .fill(Color.red.opacity(0.12))
         )
     }
+}
+
+private enum ReaderContentMode: String, CaseIterable, Identifiable {
+    case reader = "Reader"
+    case pdf = "PDF"
+    var id: String { rawValue }
 }
 
 private struct PDFPageSelection: Identifiable {

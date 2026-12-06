@@ -20,6 +20,7 @@ struct MainWindowRootView: View {
     @State private var initialJumpBlockID: String?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .content
+    @State private var columnVisibilityBeforeFullScreen: NavigationSplitViewVisibility?
 
     @State private var compactTab: CompactTab = MainWindowRootView.initialCompactTab()
     @State private var showingSettings = false
@@ -356,6 +357,16 @@ struct MainWindowRootView: View {
                         onImport: { externalImportTrigger.toggle() }
                     )
                 }
+            }
+        }
+        .onChange(of: ReaderFullScreen.shared.isActive) { _, active in
+            // Full-screen reading hides the sidebar and content columns; leaving restores them.
+            if active {
+                columnVisibilityBeforeFullScreen = columnVisibility
+                columnVisibility = .detailOnly
+            } else if let saved = columnVisibilityBeforeFullScreen {
+                columnVisibility = saved
+                columnVisibilityBeforeFullScreen = nil
             }
         }
     }

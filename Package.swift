@@ -38,6 +38,7 @@ let package = Package(
 
         .target(name: "LinkImport"),
         .testTarget(name: "LinkImportTests", dependencies: ["LinkImport"]),
+        .testTarget(name: "PaperModelTests", dependencies: ["PaperModel"]),
 
         .testTarget(name: "ArxivImportTests", dependencies: ["ArxivImport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "EPUBImportTests", dependencies: ["EPUBImport"]),
