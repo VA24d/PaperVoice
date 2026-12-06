@@ -10,6 +10,12 @@ struct PronunciationFixesTests {
         "capability": "kˌApəbˈɪləɾi", "study": "stˈʌdi", "conduct": "kˈɑndˌʌkt", "make": "mˌAk",
         "run": "ɹˈʌn", "use": "jˈuz", "analyse": "ˈænᵊlˌIz", "stop": "stˈɑp", "need": "nˈid",
         "wait": "wˈAt", "cat": "kˈæt", "hit": "hˈɪt", "test": "tˈɛst", "box": "bˈɑks", "push": "pˈʊʃ",
+        "simple": "sˈɪmpəl", "large": "lˈɑɹʤ", "fast": "fˈæst", "big": "bˈɪɡ", "easy": "ˈizi",
+        "robust": "ɹObˈʌst", "efficient": "əfˈɪʃənt", "tokenize": "tˈOkənˌIz", "scale": "skˈAl",
+        "scalable": "skˈAləbᵊl", "generalize": "ʤˈɛnəɹəlˌIz", "tune": "tˈun", "perform": "pəɹfˈɔɹm",
+        "deploy": "dəplˈɔɪ", "basic": "bˈAsɪk", "reliable": "ɹəlˈIəbᵊl", "happy": "hˈæpi",
+        "convert": "kənvˈɜɹt", "separate": "sˈɛpəɹət", "train": "tɹˈAn", "label": "lˈAbᵊl",
+        "interpret": "ɪntˈɜɹpɹət", "interpretable": "ɪntˈɜɹpɹəɾəbᵊl", "read": "ɹˈid",
     ]
     static let lookup: @Sendable (String) -> String? = { stems[$0] }
 
@@ -34,6 +40,68 @@ struct PronunciationFixesTests {
         #expect(d("testing") == "tˈɛstɪŋ")
         #expect(d("zzzs") == nil)
         #expect(d("glass") == nil)
+    }
+
+    @Test("derives -er, -est, -ly, -ness, -ment, -able, -ability and prefixed words")
+    func suffixDerivation() {
+        let d = { (w: String) in SuffixMorphology.derive(w, lookup: Self.lookup) }
+        #expect(d("simpler") == "sˈɪmpᵊləɹ")
+        #expect(d("largest") == "lˈɑɹʤᵻst")
+        #expect(d("faster") == "fˈæstəɹ")
+        #expect(d("bigger") == "bˈɪɡəɹ")
+        #expect(d("easier") == "ˈiziəɹ")
+        #expect(d("efficiently") == "əfˈɪʃəntli")
+        #expect(d("simply") == "sˈɪmpli")
+        #expect(d("easily") == "ˈizᵊli")
+        #expect(d("basically") == "bˈAsɪkli")
+        #expect(d("reliably") == "ɹəlˈIəbli")
+        #expect(d("robustness") == "ɹObˈʌstnəs")
+        #expect(d("happiness") == "hˈæpinəs")
+        #expect(d("deployment") == "dəplˈɔɪmənt")
+        #expect(d("scalability") == "skˌAləbˈɪləɾi")
+        #expect(d("generalizability") == "ʤˌɛnəɹəlˌIzəbˈɪləɾi")
+        #expect(d("interpretability") == "ɪntˌɜɹpɹəɾəbˈɪləɾi")
+        #expect(d("tokenizer") == "tˈOkənˌIzəɹ")
+        #expect(d("tokenizers") == "tˈOkənˌIzəɹz")
+        #expect(d("usable") == nil)
+        #expect(d("readable") == "ɹˈidəbᵊl")
+        #expect(d("finetuned") == "fˌIntˈund")
+        #expect(d("pretrained") == "pɹˌitɹˈAnd")
+        #expect(d("outperforms") == "ˌWtpəɹfˈɔɹmz")
+        #expect(d("outperformed") == "ˌWtpəɹfˈɔɹmd")
+        #expect(d("unlabeled") == "ˌʌnlˈAbᵊld")
+        #expect(d("qzxvbn") == nil)
+        #expect(d("reest") == nil)
+    }
+
+    @Test("a heteronym stem takes the verb reading under -er and -ment")
+    func suffixHeteronymRole() {
+        let out = rewrite("The converter helps.")
+        #expect(out.entries["converterqvxd"] == "kənvˈɜɹtəɹ")
+        #expect(out.text.contains("converterqvxd"))
+        #expect(rewrite("It runs separately.").entries["separatelyqvxd"] == "sˈɛpəɹətli")
+    }
+
+    @Test("read: past and participle get rɛd, present and infinitive keep ɹid")
+    func readTense() {
+        func past(_ s: String) -> Bool { rewrite(s).entries["readqvxa"] == "ɹˈɛd" }
+        #expect(past("The paper has been read by many."))
+        #expect(past("We have read the paper."))
+        #expect(past("Have you read it?"))
+        #expect(past("She read the paper."))
+        #expect(past("It was widely read."))
+        #expect(past("I read it yesterday."))
+        #expect(past("Last year we read three papers."))
+        #expect(past("We opened the file and read the header."))
+        #expect(past("The code can be read by anyone."))
+        #expect(!past("We read papers every day."))
+        #expect(!past("To read the paper, open it."))
+        #expect(!past("You can read the paper."))
+        #expect(!past("Did you read it?"))
+        #expect(!past("They will read the data."))
+        #expect(!past("Read the record."))
+        #expect(!past("We often read papers."))
+        #expect(!past("We read the results."))
     }
 
     static let het = Heteronyms.bundled

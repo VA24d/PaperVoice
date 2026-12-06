@@ -153,13 +153,30 @@ public enum PronunciationFixes {
         guard !matches.isEmpty else { return Output(text: text, entries: [:]) }
 
         struct Edit { var range: NSRange; var replacement: String }
-        struct Pending { var range: NSRange; var base: String; var suffix: String; var derived: String?; var verbCue: Bool }
+        struct Pending { var range: NSRange; var base: String; var suffix: String; var derived: String?; var verbCue: Bool; var pastRead: Bool }
         var pending: [Pending] = []
         var entries: [String: String] = [:]
         var edits: [Edit] = []
 
+        // Lowercase words and clause starts (clauses end at punctuation), for tense cues.
+        var lowers: [String] = []
+        var clauseStart: [Int] = []
+        do {
+            var prevEnd: Int?
+            for (k, m) in matches.enumerated() {
+                var newClause = k == 0
+                if let e = prevEnd, !newClause {
+                    let gap = ns.substring(with: NSRange(location: e, length: m.range.location - e))
+                    newClause = gap.contains { !" \t-\"'“”‘’".contains($0) }
+                }
+                lowers.append(ns.substring(with: m.range).lowercased())
+                clauseStart.append(newClause ? k : clauseStart[k - 1])
+                prevEnd = m.range.location + m.range.length
+            }
+        }
+
         var previous: NSRange?
-        for m in matches {
+        for (wordIndex, m) in matches.enumerated() {
             defer { previous = m.range }
             // A subject pronoun, modal or "to" right before the word makes it a verb, which
             // NLTagger misses without more context ("We present results" reads as an adjective).
@@ -183,9 +200,13 @@ public enum PronunciationFixes {
             let lowered = base.lowercased()
             guard base == lowered || base == lowered.prefix(1).uppercased() + lowered.dropFirst() else { continue }
             if heteronyms.contains(lowered) {
-                pending.append(Pending(range: m.range, base: lowered, suffix: suffix, derived: nil, verbCue: cue))
+                let past = lowered == "read"
+                    && TenseCues.readIsPast(words: lowers, index: wordIndex, clauseStart: clauseStart)
+                pending.append(Pending(range: m.range, base: lowered, suffix: suffix, derived: nil, verbCue: cue,
+                                       pastRead: past))
             } else if canDerive, existing[lowered] == nil, entries[lowered] == nil, lookup(lowered) == nil {
-                pending.append(Pending(range: m.range, base: lowered, suffix: suffix, derived: lowered, verbCue: cue))
+                pending.append(Pending(range: m.range, base: lowered, suffix: suffix, derived: lowered, verbCue: cue,
+                                       pastRead: false))
             }
         }
         guard !pending.isEmpty else { return Output(text: text, entries: [:]) }
@@ -208,6 +229,8 @@ public enum PronunciationFixes {
         }
 
         func tag(for p: Pending) -> NLTag? {
+            // "read": tense, not part of speech. The table's adjective slot holds the past reading.
+            if p.base == "read" { return p.pastRead ? .adjective : nil }
             if p.verbCue { return .verb }
             return tag(at: p.range.location)
         }
@@ -236,11 +259,19 @@ public enum PronunciationFixes {
                 continue
             }
             let t = tag(for: p)
-            let tagged = SuffixMorphology.derive(p.base) { stem in
-                heteronyms.phonemes(for: stem, tag: t) ?? lookup(stem)
-            }
+            var tagDependent = false
+            let tagged = SuffixMorphology.derive(p.base, roleLookup: { stem, role in
+                guard let variants = heteronyms.table[stem] else { return lookup(stem) }
+                switch role {
+                case .verb: return variants["V"] ?? variants["D"]
+                case .adjective: return variants["A"] ?? variants["D"]
+                case .any:
+                    tagDependent = true
+                    return heteronyms.phonemes(for: stem, tag: t)
+                }
+            })
             guard let ph = tagged else { continue }
-            let code = Heteronyms.code(for: t)?.lowercased() ?? "d"
+            let code = tagDependent ? (Heteronyms.code(for: t)?.lowercased() ?? "d") : "d"
             let token = p.base + tokenMarker + code
             entries[token] = ph
             edits.append(Edit(range: p.range, replacement: token + p.suffix))

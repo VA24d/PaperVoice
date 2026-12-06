@@ -66,6 +66,67 @@ struct KokoroPronunciationIntegrationTests {
         #expect(a3.contains("kˈɑndˌʌkt"))
     }
 
+    /// Common paper words in a sentence that fixes their part of speech and tense.
+    static let wordList: [String] = [
+        "These capabilities matter.", "We conduct experiments.", "We present results.", "We record the data.",
+        "The results improved.", "Accuracy increases with scale.", "It runs efficiently.",
+        "The robustness of the model matters.", "Its scalability is limited.", "Generalizability remains open.",
+        "Reproducibility is key.", "A simpler model works.", "It is the largest model.",
+        "We finetuned the model.", "We use a pretrained encoder.", "We benchmarked the methods.",
+        "We evaluated three models.", "Our method outperforms the baseline.", "Our method outperformed it.",
+        "The tokenizer splits words.", "The embeddings are shared.", "The transformer attends.",
+        "We read papers every day.", "She read the paper yesterday.", "The data has been read twice.",
+        "The lead author wrote it.", "It takes a minute.", "The minute details matter.",
+        "We object to this claim.", "The object is small.", "We project the data.", "The project ended.",
+        "We produce samples.", "Farm produce is fresh.", "The contrast is clear.", "We contrast the two.",
+        "We decrease the rate.", "A decrease in loss.", "We estimate the cost.", "The estimate is high.",
+        "We separate the classes.", "A separate model.", "We approximate the sum.", "An approximate value.",
+        "We suspect a bug.", "The suspect fled.", "The subject matter.", "We subject it to tests.",
+        "We attribute this to noise.", "Each attribute is scored.", "The contract expired.", "Metal will contract.",
+        "We convert the file.", "A convert to the cause.", "A useful insight.", "The analyses agree.",
+    ]
+
+    /// Phonemes for the heteronym and derivation word list, before and after.
+    @Test("word list: phonemes before and after", .enabled(if: enabled))
+    func wordTable() async throws {
+        let dir = URL(fileURLWithPath: Self.env["PAPERVOICE_KOKORO_MODELS"]!)
+        setenv("PAPERVOICE_PRONUNCIATION_FIXES", "off", 1)
+        let before = KokoroEngine(modelDirectory: dir)
+        setenv("PAPERVOICE_PRONUNCIATION_FIXES", "on", 1)
+        let after = KokoroEngine(modelDirectory: dir)
+        for t in Self.wordList {
+            let b = try await before.phonemes(for: t)
+            let a = try await after.phonemes(for: t)
+            print("WORD [\(t)] \(a == b ? "same" : "CHANGED")\n   before: \(b)\n   after:  \(a)")
+        }
+    }
+
+    static let wavSentences = [
+        "We present results showing that robustness and scalability improve when we finetune a pretrained tokenizer.",
+        "We conduct experiments and record the results, which increases the confidence in the largest model.",
+        "She read the paper yesterday, and the data has been read twice, but we read papers every day.",
+        "A simpler model generalizes efficiently, and the estimate of its capabilities is an approximate value.",
+        "The subject of the project is to object to the contrast between the produce and the minute details.",
+        "Our method outperformed the baseline, and the embeddings help reproducibility and generalizability.",
+    ]
+
+    @Test("six sentences as before/after WAVs", .enabled(if: enabled && env["PAPERVOICE_KOKORO_OUT"] != nil))
+    func wavs() async throws {
+        let dir = URL(fileURLWithPath: Self.env["PAPERVOICE_KOKORO_MODELS"]!)
+        let out = URL(fileURLWithPath: Self.env["PAPERVOICE_KOKORO_OUT"]!)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        setenv("PAPERVOICE_PRONUNCIATION_FIXES", "off", 1)
+        let before = KokoroEngine(modelDirectory: dir)
+        setenv("PAPERVOICE_PRONUNCIATION_FIXES", "on", 1)
+        let after = KokoroEngine(modelDirectory: dir)
+        for (i, t) in Self.wavSentences.enumerated() {
+            let wb = try await before.synthesize(t, voiceID: "af_heart", speed: 1)
+            try writeWAV((wb.samples, wb.sampleRate), to: out.appendingPathComponent("s\(i + 1)-before.wav"))
+            let wa = try await after.synthesize(t, voiceID: "af_heart", speed: 1)
+            try writeWAV((wa.samples, wa.sampleRate), to: out.appendingPathComponent("s\(i + 1)-after.wav"))
+        }
+    }
+
     private func residentMB() -> Double {
         var info = mach_task_basic_info(); var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / 4)
         let kr = withUnsafeMutablePointer(to: &info) {
