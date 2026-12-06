@@ -10,6 +10,7 @@ struct SettingsView: View {
 
     @State private var showingFolderPicker = false
     @State private var folderPickerError: String?
+    @State private var pendingDownloadChoice: VoiceEngineChoice?
 
     var body: some View {
         Form {
@@ -55,6 +56,22 @@ struct SettingsView: View {
         .task {
             await engineManager.refreshStates()
         }
+        .confirmationDialog(
+            pendingDownloadChoice.map { "\($0.shortName) isn't downloaded" } ?? "",
+            isPresented: Binding(
+                get: { pendingDownloadChoice != nil },
+                set: { if !$0 { pendingDownloadChoice = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDownloadChoice
+        ) { choice in
+            Button("Download \(choice.shortName) (\(engineManager.estimatedDownloadSize(for: choice) ?? ""))") {
+                Task { await engineManager.downloadModel(for: choice) }
+            }
+            Button("Not Now", role: .cancel) {}
+        } message: { choice in
+            Text("Until it is downloaded, playback uses the Apple voice. \(engineManager.engineStatusLine(choice)).")
+        }
     }
 
     // MARK: - Sections
@@ -66,15 +83,20 @@ struct SettingsView: View {
                 ForEach([VoiceEngineChoice.kokoro, .pocket, .apple]) { choice in
                     let list = engineManager.voices(for: choice)
                     if !list.isEmpty {
-                        Section(choice.displayName) {
+                        Section {
                             ForEach(list) { voice in
-                                Text(voice.name).tag("\(choice.rawValue)|\(voice.id)")
+                                Text(pickerLabel(choice: choice, voice: voice))
+                                    .tag("\(choice.rawValue)|\(voice.id)")
                             }
+                        } header: {
+                            Text("\(choice.shortName): \(engineManager.engineStatusLine(choice))")
                         }
                     }
                 }
             }
             .pickerStyle(.menu)
+
+            selectedVoiceSummary
 
             Button {
                 engineManager.previewVoice()
@@ -106,10 +128,43 @@ struct SettingsView: View {
         Section {
             modelRow(.kokoro)
             modelRow(.pocket)
+            appleRow
         } header: {
             Text("Neural Voice Models")
         } footer: {
             Text("Pocket TTS is experimental and uses more memory than Kokoro. If a model is missing, playback falls back to Kokoro, then to the Apple voice.")
+        }
+    }
+
+    private func pickerLabel(choice: VoiceEngineChoice, voice: VoiceInfo) -> String {
+        var text = engineManager.voiceLabel(engine: choice, voice: voice)
+        let isSelected = engineManager.selectedEngineChoice == choice
+            && engineManager.selectedVoiceID(for: choice) == voice.id
+        // The selected value stays short; the summary under the picker says it isn't downloaded.
+        if !isSelected, choice != .apple, !engineManager.isDownloaded(choice), !engineManager.isDownloading(for: choice) {
+            text += " – Not downloaded"
+        }
+        return text
+    }
+
+    /// Secondary text under the picker: accent / gender and what the selected engine is like.
+    @ViewBuilder
+    private var selectedVoiceSummary: some View {
+        let choice = engineManager.selectedEngineChoice
+        let id = engineManager.selectedVoiceID(for: choice)
+        if let voice = engineManager.voices(for: choice).first(where: { $0.id == id }) {
+            VStack(alignment: .leading, spacing: 2) {
+                if !voice.detail.isEmpty {
+                    Text(voice.detail)
+                }
+                Text("\(choice.displayName): \(engineManager.engineStatusLine(choice))")
+                if choice != .apple, !engineManager.isDownloaded(choice) {
+                    Text("Not downloaded. Playback uses the Apple voice until you download it.")
+                        .foregroundStyle(.orange)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -123,13 +178,35 @@ struct SettingsView: View {
                 let parts = tag.split(separator: "|", maxSplits: 1).map(String.init)
                 guard parts.count == 2, let choice = VoiceEngineChoice(rawValue: parts[0]) else { return }
                 engineManager.selectVoice(engine: choice, voiceID: parts[1])
+                if choice != .apple, case .notInstalled = engineManager.state(for: choice) {
+                    pendingDownloadChoice = choice
+                }
             }
         )
     }
 
-    @ViewBuilder
+    private var appleRow: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label("Apple System Voices", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            Text(engineManager.engineStatusLine(.apple))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private func modelRow(_ choice: VoiceEngineChoice) -> some View {
-        let name = choice == .pocket ? "Pocket TTS" : "Kokoro"
+        VStack(alignment: .leading, spacing: 4) {
+            modelRowBody(choice)
+            Text(engineManager.engineStatusLine(choice))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func modelRowBody(_ choice: VoiceEngineChoice) -> some View {
+        let name = choice.shortName
         let size = engineManager.estimatedDownloadSize(for: choice) ?? ""
         switch engineManager.state(for: choice) {
         case .ready:
@@ -299,12 +376,11 @@ struct SettingsView: View {
 
     private var readerAppearanceSection: some View {
         Section("Reader Typography") {
-            Picker("Theme", selection: $engineManager.readerPreferences.theme) {
-                ForEach(ReaderTheme.allCases) { theme in
-                    Text(theme.displayName).tag(theme)
-                }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Page Theme")
+                ReaderThemePicker(selection: $engineManager.readerPreferences.theme)
             }
-            .pickerStyle(.segmented)
+            .padding(.vertical, 4)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {

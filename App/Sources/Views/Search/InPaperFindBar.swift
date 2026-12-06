@@ -44,7 +44,7 @@ struct InPaperFindBar: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .background(Color.primary.opacity(0.08), in: Capsule())
 
                 if !results.isEmpty {
                     Text("\(currentResultIndex + 1)/\(results.count)")
@@ -103,7 +103,6 @@ struct InPaperFindBar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(.bar)
 
             if showResultsList && !results.isEmpty {
                 Divider()
@@ -125,11 +124,12 @@ struct InPaperFindBar: View {
                     }
                 }
                 .frame(maxHeight: 240)
-                .background(Color(.systemBackground))
             }
-
-            Divider()
         }
+        .clipShape(.rect(cornerRadius: 24, style: .continuous))
+        .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .onAppear {
             isFieldFocused = true
         }

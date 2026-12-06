@@ -149,13 +149,16 @@ struct MainWindowRootView: View {
             performInitialLaunchIfNeeded { paper, autoPlay in
                 openPaperInCurrentWindow(paperID: paper.id, autoPlay: autoPlay)
             }
+            #if DEBUG && targetEnvironment(simulator)
+            if UserDefaults.standard.bool(forKey: "openSettings") { showingSettings = true }
+            #endif
         }
     }
 
     // MARK: - iPhone / Compact Layout
 
     private enum CompactTab: String, Hashable {
-        case papers, books, notes
+        case papers, books, notes, search
     }
 
     private static func initialCompactTab() -> CompactTab {
@@ -242,7 +245,30 @@ struct MainWindowRootView: View {
                     )
                 }
             }
+            Tab(value: CompactTab.search, role: .search) {
+                compactStack(.search) {
+                    LibrarySearchTabView(libraryStore: libraryStore) { paper, hit in
+                        navigationPath = [PaperNavigationTarget(
+                            paperID: paper.id,
+                            autoPlay: false,
+                            initialBlockID: hit.blockID
+                        )]
+                    }
+                }
+            }
         }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .modifier(MiniPlayerAccessoryModifier(playback: playback, isEnabled: showsMiniPlayerAccessory) {
+            guard let paperID = playback.paper?.id else { return }
+            if navigationPath.last?.paperID != paperID {
+                navigationPath = [PaperNavigationTarget(paperID: paperID, autoPlay: false)]
+            }
+        })
+    }
+
+    private var showsMiniPlayerAccessory: Bool {
+        // The reader carries its own playback bar, so the accessory only shows on the library tabs.
+        playback.paper != nil && !playback.utterances.isEmpty && navigationPath.isEmpty
     }
 
     // MARK: - iPad / Regular Split Layout
@@ -401,6 +427,26 @@ private struct NoPaperSelectedDetailView: View {
 
             if showMiniPlayer {
                 MiniPlayerBar(playback: playback)
+            }
+        }
+    }
+}
+
+/// Bottom accessory for the iPhone tab bar. `isEnabled:` needs iOS 26.1; on 26.0 the accessory is
+/// always attached and shows only while something is loaded.
+private struct MiniPlayerAccessoryModifier: ViewModifier {
+    let playback: PlaybackController
+    let isEnabled: Bool
+    let onOpen: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: isEnabled) {
+                MiniPlayerAccessoryView(playback: playback, onOpen: onOpen)
+            }
+        } else {
+            content.tabViewBottomAccessory {
+                MiniPlayerAccessoryView(playback: playback, onOpen: onOpen)
             }
         }
     }

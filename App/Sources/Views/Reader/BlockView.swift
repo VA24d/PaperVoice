@@ -210,8 +210,8 @@ struct BlockView: View {
     private var wholeBlockBackground: some View {
         let shouldTintBlock = isBlockActive && activeUtterance?.start == nil && activeUtterance?.end == nil
         let wholeColor: Color = {
-            if isRangeStartBlock { return Color.accentColor.opacity(0.16) }
-            if isFlashed { return Color.accentColor.opacity(0.20) }
+            if isRangeStartBlock { return theme.accentColor.opacity(0.16) }
+            if isFlashed { return theme.accentColor.opacity(0.20) }
             if shouldTintBlock { return theme.blockHighlightBackgroundColor }
             if !handlesOwnHighlightBackground, let firstWhole = wholeBlockAnnotations.first, !firstWhole.kind.isUnderline {
                 return firstWhole.kind.color.highlightFill(for: theme)
@@ -220,8 +220,8 @@ struct BlockView: View {
         }()
 
         let strokeColor: Color = {
-            if isRangeStartBlock { return Color.accentColor.opacity(0.75) }
-            if isFlashed { return Color.accentColor.opacity(0.65) }
+            if isRangeStartBlock { return theme.accentColor.opacity(0.75) }
+            if isFlashed { return theme.accentColor.opacity(0.65) }
             return .clear
         }()
 
@@ -483,8 +483,8 @@ struct BlockView: View {
         }
         let headingBg: Color = {
             if isBlockActive { return theme.highlightBackgroundColor }
-            if isCurrentWholeBlockSearchMatch { return Color.orange.opacity(0.28) }
-            if isWholeBlockSearchMatch { return Color.yellow.opacity(0.22) }
+            if isCurrentWholeBlockSearchMatch { return theme.searchCurrentMatchColor }
+            if isWholeBlockSearchMatch { return theme.searchMatchColor }
             return .clear
         }()
         return HStack(alignment: .firstTextBaseline, spacing: 10) {

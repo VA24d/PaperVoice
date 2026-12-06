@@ -14,7 +14,7 @@ struct SummaryCardView: View {
             HStack(spacing: 6) {
                 Image(systemName: isPaperOverview ? "sparkles" : "text.quote")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(theme.accentColor)
 
                 Text(title)
                     .font(.caption.weight(.semibold))
@@ -57,13 +57,9 @@ struct SummaryCardView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(theme.secondaryBackgroundColor.opacity(0.55))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(theme.mutedTextColor.opacity(0.18), lineWidth: 1)
+        .glassEffect(
+            .regular.tint(theme.accentColor.opacity(0.10)),
+            in: .rect(cornerRadius: 16, style: .continuous)
         )
     }
 }

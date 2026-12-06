@@ -57,7 +57,7 @@ struct TableView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    .background(theme.accentColor.opacity(0.12), in: Capsule())
                 }
             }
 
@@ -459,8 +459,8 @@ struct TableView: View {
         isRangeAnchor: Bool
     ) -> some View {
         let fill: Color = {
-            if searchMatch.isCurrent { return Color.orange.opacity(0.35) }
-            if searchMatch.matched { return Color.yellow.opacity(0.25) }
+            if searchMatch.isCurrent { return theme.searchCurrentMatchColor }
+            if searchMatch.matched { return theme.searchMatchColor }
             if let annotation, !annotation.kind.isUnderline {
                 return annotation.kind.color.highlightFill(for: theme)
             }
@@ -470,7 +470,7 @@ struct TableView: View {
             .fill(fill)
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(isRangeAnchor ? Color.accentColor : .clear, lineWidth: isRangeAnchor ? 1.5 : 0)
+                    .stroke(isRangeAnchor ? theme.accentColor : .clear, lineWidth: isRangeAnchor ? 1.5 : 0)
             )
     }
 

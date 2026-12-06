@@ -164,10 +164,6 @@ struct LibraryView: View {
         return []
     }
 
-    private var showMiniPlayer: Bool {
-        !isEmbeddedInSplitView && playback.paper != nil && !playback.utterances.isEmpty
-    }
-
     private var navigationTitleText: String {
         guard isEmbeddedInSplitView else {
             switch compactShelf {
@@ -235,10 +231,6 @@ struct LibraryView: View {
             }
             .refreshable {
                 await syncService.syncIfConfigured(libraryStore: libraryStore)
-            }
-
-            if showMiniPlayer {
-                MiniPlayerBar(playback: playback)
             }
         }
         .overlay {
@@ -580,7 +572,7 @@ struct LibraryView: View {
                 }
             }
             .padding(.top, 8)
-            .padding(.bottom, showMiniPlayer ? 96 : 24)
+            .padding(.bottom, 24)
         }
         .background(Color(.systemGroupedBackground))
     }
@@ -702,11 +694,6 @@ struct LibraryView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .safeAreaInset(edge: .bottom) {
-            if showMiniPlayer {
-                Color.clear.frame(height: 82)
-            }
-        }
     }
 
     // MARK: - Helpers & Subviews

@@ -99,10 +99,10 @@ struct EquationView: View {
                 return theme.blockHighlightBackgroundColor
             }
             if isCurrentSearchMatch {
-                return Color.orange.opacity(0.28)
+                return theme.searchCurrentMatchColor
             }
             if isSearchMatch {
-                return Color.yellow.opacity(0.22)
+                return theme.searchMatchColor
             }
             if let primary = primaryAnnotation, !primary.kind.isUnderline {
                 return primary.kind.color.highlightFill(for: theme)
@@ -111,8 +111,8 @@ struct EquationView: View {
         }()
 
         let borderColor: Color = {
-            if isCurrentSearchMatch { return Color.orange.opacity(0.85) }
-            if isSearchMatch { return Color.yellow.opacity(0.7) }
+            if isCurrentSearchMatch { return theme.searchCurrentMatchColor }
+            if isSearchMatch { return theme.searchMatchColor }
             if let primary = primaryAnnotation {
                 return primary.kind.color.swatchColor.opacity(0.55)
             }

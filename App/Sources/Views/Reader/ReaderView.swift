@@ -347,14 +347,14 @@ struct ReaderView: View {
                         }
                     }
 
+                    GlassEffectContainer(spacing: 8) {
                     VStack(spacing: 8) {
                         if let statusToastMessage {
                             Text(statusToastMessage)
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
-                                .background(.regularMaterial, in: Capsule())
-                                .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                                .glassEffect(.regular, in: .capsule)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
 
@@ -368,16 +368,14 @@ struct ReaderView: View {
                             } label: {
                                 Label("Jump to Current", systemImage: "arrow.down.to.line")
                                     .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .background(.regularMaterial, in: Capsule())
-                                    .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.capsule)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
 
                         MiniPlayerBar(playback: playback)
+                    }
                     }
                 }
                 .background(
@@ -401,6 +399,28 @@ struct ReaderView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if horizontalSizeClass == .regular {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            showingOutline = true
+                        } label: {
+                            Image(systemName: "list.bullet.indent")
+                        }
+                        .accessibilityLabel("Outline")
+
+                        if hasOriginalPDF {
+                            Button {
+                                let page = currentBlockPageIndex ?? 0
+                                pdfSheetPage = PDFPageSelection(pageIndex: page)
+                            } label: {
+                                Image(systemName: "doc.text.magnifyingglass")
+                            }
+                            .accessibilityLabel("Show Original PDF")
+                        }
+                    }
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                }
+
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if horizontalSizeClass == .regular {
                         if canHighlightCurrentSpoken {
@@ -438,30 +458,6 @@ struct ReaderView: View {
                             Image(systemName: "sparkles")
                         }
                         .accessibilityLabel("Ask about this paper")
-
-                        Button {
-                            showingOutline = true
-                        } label: {
-                            Image(systemName: "list.bullet.indent")
-                        }
-                        .accessibilityLabel("Outline")
-
-                        if hasOriginalPDF {
-                            Button {
-                                let page = currentBlockPageIndex ?? 0
-                                pdfSheetPage = PDFPageSelection(pageIndex: page)
-                            } label: {
-                                Image(systemName: "doc.text.magnifyingglass")
-                            }
-                            .accessibilityLabel("Show Original PDF")
-                        }
-
-                        Button {
-                            showingAppearance = true
-                        } label: {
-                            Image(systemName: "textformat.size")
-                        }
-                        .accessibilityLabel("Reading Appearance")
                     } else {
                         Button {
                             withAnimation(.snappy(duration: 0.2)) {
@@ -488,7 +484,18 @@ struct ReaderView: View {
                         }
                         .accessibilityLabel("Ask about this paper")
                     }
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
 
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if horizontalSizeClass == .regular {
+                        Button {
+                            showingAppearance = true
+                        } label: {
+                            Image(systemName: "textformat.size")
+                        }
+                        .accessibilityLabel("Reading Appearance")
+                    }
                     Menu {
                         if horizontalSizeClass != .regular {
                             if canHighlightCurrentSpoken {
@@ -750,6 +757,7 @@ struct ReaderView: View {
             }
         }
         .preferredColorScheme(theme.preferredColorScheme)
+        .tint(theme.accentColor)
         .onChange(of: paper) { _, newPaper in
             let updated = ReaderLayout.analyze(paper: newPaper)
             hierarchy = updated
@@ -1334,6 +1342,10 @@ struct ReaderView: View {
 
     private func runSimulatorAnnotationHooksIfRequested() async {
         let defaults = UserDefaults.standard
+        // `-readerTheme auto|white|sepia|gray|black` switches the page theme for screenshots.
+        if let raw = defaults.string(forKey: "readerTheme"), let chosen = ReaderTheme(rawValue: raw) {
+            engineManager.readerPreferences.theme = chosen
+        }
         if defaults.bool(forKey: "reimportPDF"), paper.source != .pdfOnDevice, hasOriginalPDF {
             await libraryStore.reimport(paper: paper, using: .pdfOnDevice)
             if let updated = libraryStore.papers.first(where: { $0.id == paper.id }) {
@@ -1352,6 +1364,9 @@ struct ReaderView: View {
             showingFindBar = true
             findQuery = findText
             showFindResultsList = true
+        }
+        if defaults.bool(forKey: "openAppearance") {
+            showingAppearance = true
         }
         if defaults.bool(forKey: "openHighlights") {
             showingHighlightsSheet = true
@@ -1607,17 +1622,17 @@ struct ReaderView: View {
             VStack(alignment: .leading, spacing: 4) {
                 switch engineState {
                 case .notInstalled:
-                    Text("Using Apple voice fallback")
+                    Text("Using \(engineManager.appleFallbackVoiceLabel)")
                         .font(.subheadline.weight(.semibold))
-                    Text("Download the \(choice.displayName) voice for natural offline reading.")
+                    Text("Download the \(choice.shortName) voice for natural offline reading.")
                         .font(.caption)
                         .foregroundStyle(theme.mutedTextColor)
                 case .downloading(let progress):
-                    Text("Downloading the \(choice.displayName) voice… \(Int(progress * 100))%")
+                    Text("Downloading the \(choice.shortName) voice… \(Int(progress * 100))%")
                         .font(.subheadline.weight(.semibold))
                     ProgressView(value: progress)
                 case .unavailable(let reason):
-                    Text("Using Apple voice")
+                    Text("Using \(engineManager.appleFallbackVoiceLabel)")
                         .font(.subheadline.weight(.semibold))
                     Text(reason)
                         .font(.caption)
@@ -1740,12 +1755,7 @@ private struct ReaderAppearancePopover: View {
             Text("Appearance")
                 .font(.headline)
 
-            Picker("Theme", selection: $preferences.theme) {
-                ForEach(ReaderTheme.allCases) { theme in
-                    Text(theme.displayName).tag(theme)
-                }
-            }
-            .pickerStyle(.segmented)
+            ReaderThemePicker(selection: $preferences.theme)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {

@@ -23,20 +23,34 @@ extension AnnotationColor {
         }
     }
 
+    /// Fill alpha per page theme. Dark pages need a little more opacity to read as a highlight, and the
+    /// text keeps its own (light) colour on top, so contrast stays above 4.5:1 on Gray and Black.
+    private func fillAlpha(for theme: ReaderTheme) -> Double {
+        switch theme {
+        case .white, .auto: 0.30
+        case .sepia: 0.34
+        case .gray: 0.42
+        case .black: 0.40
+        }
+    }
+
     func highlightFill(for theme: ReaderTheme) -> Color {
-        let alpha: Double = (theme == .dark) ? 0.34 : 0.28
-        return swatchColor.opacity(alpha)
+        swatchColor.opacity(fillAlpha(for: theme))
     }
 
     func uiHighlightFill(for theme: ReaderTheme) -> UIColor {
-        let alpha: CGFloat = (theme == .dark) ? 0.36 : 0.30
-        return uiColor.withAlphaComponent(alpha)
+        if theme == .auto {
+            let light = uiColor.withAlphaComponent(fillAlpha(for: .white))
+            let dark = uiColor.withAlphaComponent(fillAlpha(for: .black))
+            return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+        }
+        return uiColor.withAlphaComponent(fillAlpha(for: theme))
     }
 
     func underlineColor(for theme: ReaderTheme) -> Color {
         switch theme {
-        case .dark: swatchColor.opacity(0.95)
-        case .light, .sepia: swatchColor.opacity(0.85)
+        case .gray, .black: swatchColor.opacity(0.95)
+        case .white, .sepia, .auto: swatchColor.opacity(0.85)
         }
     }
 }

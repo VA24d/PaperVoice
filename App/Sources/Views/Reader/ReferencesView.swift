@@ -57,7 +57,7 @@ struct ReferencesView: View {
                         .padding(.horizontal, 6)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
-                                .fill(isFlashed ? Color.accentColor.opacity(0.20) : (isBlockActive ? theme.blockHighlightBackgroundColor : .clear))
+                                .fill(isFlashed ? theme.accentColor.opacity(0.20) : (isBlockActive ? theme.blockHighlightBackgroundColor : .clear))
                         )
                         .contentShape(Rectangle())
                         .onTapGesture {

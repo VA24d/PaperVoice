@@ -22,10 +22,10 @@ struct CodeView: View {
             return theme.blockHighlightBackgroundColor
         }
         if isCurrentSearchMatch {
-            return Color.orange.opacity(0.24)
+            return theme.searchCurrentMatchColor
         }
         if isSearchMatch {
-            return Color.yellow.opacity(0.20)
+            return theme.searchMatchColor
         }
         if let primary = wholeBlockAnnotations.first, !primary.kind.isUnderline {
             return primary.kind.color.highlightFill(for: theme)

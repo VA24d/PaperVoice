@@ -312,8 +312,9 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
         tv.setContentCompressionResistancePriority(.required, for: .vertical)
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.linkTextAttributes = [
-            .foregroundColor: UIColor.tintColor
+            .foregroundColor: theme.uiAccentColor
         ]
+        tv.tintColor = theme.uiAccentColor
 
         context.coordinator.attachGestures(to: tv)
         updateText(in: tv, coordinator: context.coordinator)
@@ -323,6 +324,8 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
     func updateUIView(_ uiView: ReaderParagraphUITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.updateGestureConfiguration()
+        uiView.linkTextAttributes = [.foregroundColor: theme.uiAccentColor]
+        uiView.tintColor = theme.uiAccentColor
         updateText(in: uiView, coordinator: context.coordinator)
     }
 
@@ -362,11 +365,7 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
         var annotationSlices: [RenderedAnnotationSlice] = []
 
         let baseColor = theme.uiTextColor
-        let mutedColor: UIColor = switch theme {
-        case .light: .secondaryLabel
-        case .sepia: UIColor(red: 0.486, green: 0.424, blue: 0.349, alpha: 1)
-        case .dark: UIColor(red: 0.620, green: 0.643, blue: 0.686, alpha: 1)
-        }
+        let mutedColor = theme.uiMutedTextColor
 
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineSpacing = CGFloat(lineSpacing)
@@ -382,9 +381,7 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
                 for span in overlappingSpans {
                     switch span.source {
                     case .searchMatch(let isCurrent):
-                        return isCurrent
-                            ? UIColor.systemOrange.withAlphaComponent(0.55)
-                            : UIColor.systemYellow.withAlphaComponent(0.32)
+                        return isCurrent ? theme.uiSearchCurrentMatchColor : theme.uiSearchMatchColor
                     case .annotation(_, let kind):
                         return kind.color.uiHighlightFill(for: theme)
                     }
@@ -466,7 +463,7 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
 
             case .crossRef(_, let targetBlockID):
                 segmentAttr.addAttribute(.font, value: resolveUIFont(style: []), range: fullRange)
-                segmentAttr.addAttribute(.foregroundColor, value: UIColor.tintColor, range: fullRange)
+                segmentAttr.addAttribute(.foregroundColor, value: theme.uiAccentColor, range: fullRange)
                 if let targetBlockID,
                    let encoded = targetBlockID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
                    let url = URL(string: "papervoice://crossref/\(encoded)") {
@@ -477,7 +474,7 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
                 let fnFont = uiFont(size: CGFloat(fontSize * 0.72), weight: .semibold, design: fontDesign)
                 segmentAttr.addAttribute(.font, value: fnFont, range: fullRange)
                 segmentAttr.addAttribute(.baselineOffset, value: CGFloat(fontSize * 0.32), range: fullRange)
-                segmentAttr.addAttribute(.foregroundColor, value: UIColor.tintColor, range: fullRange)
+                segmentAttr.addAttribute(.foregroundColor, value: theme.uiAccentColor, range: fullRange)
                 if let encoded = footnoteID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
                    let url = URL(string: "papervoice://footnote/\(encoded)") {
                     segmentAttr.addAttribute(.link, value: url, range: fullRange)
@@ -485,7 +482,7 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
 
             case .link(_, let urlString):
                 segmentAttr.addAttribute(.font, value: resolveUIFont(style: []), range: fullRange)
-                segmentAttr.addAttribute(.foregroundColor, value: UIColor.tintColor, range: fullRange)
+                segmentAttr.addAttribute(.foregroundColor, value: theme.uiAccentColor, range: fullRange)
                 segmentAttr.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: fullRange)
                 if let url = URL(string: urlString) {
                     segmentAttr.addAttribute(.link, value: url, range: fullRange)
@@ -517,8 +514,8 @@ private struct InteractiveParagraphTextView: UIViewRepresentable {
                         segmentAttr.addAttribute(
                             .backgroundColor,
                             value: isCurrent
-                                ? UIColor.systemOrange.withAlphaComponent(0.55)
-                                : UIColor.systemYellow.withAlphaComponent(0.32),
+                                ? theme.uiSearchCurrentMatchColor
+                                : theme.uiSearchMatchColor,
                             range: nsRange
                         )
                     }

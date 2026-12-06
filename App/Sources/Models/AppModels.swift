@@ -102,103 +102,183 @@ struct ImportQueueItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Reader page themes, modelled on Apple Books: Auto follows the system (white by day, black at night),
+/// plus fixed White, Sepia, Gray and Black pages.
 enum ReaderTheme: String, CaseIterable, Codable, Identifiable {
-    case light
+    case auto
+    case white
     case sepia
-    case dark
+    case gray
+    case black
 
     var id: String { rawValue }
 
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "light": self = .white
+        case "dark": self = .black
+        default: self = ReaderTheme(rawValue: raw) ?? .auto
+        }
+    }
+
     var displayName: String {
         switch self {
-        case .light: "Light"
+        case .auto: "Auto"
+        case .white: "White"
         case .sepia: "Sepia"
-        case .dark: "Dark"
+        case .gray: "Gray"
+        case .black: "Black"
         }
     }
 
-    var backgroundColor: Color {
-        switch self {
-        case .light: Color(.systemBackground)
-        case .sepia: Color(red: 0.969, green: 0.941, blue: 0.878)
-        case .dark: Color(red: 0.102, green: 0.106, blue: 0.118)
-        }
-    }
-
-    var secondaryBackgroundColor: Color {
-        switch self {
-        case .light: Color(.secondarySystemBackground)
-        case .sepia: Color(red: 0.925, green: 0.886, blue: 0.804)
-        case .dark: Color(red: 0.157, green: 0.165, blue: 0.184)
-        }
-    }
-
-    var textColor: Color {
-        switch self {
-        case .light: Color(.label)
-        case .sepia: Color(red: 0.235, green: 0.192, blue: 0.145)
-        case .dark: Color(red: 0.918, green: 0.925, blue: 0.941)
-        }
-    }
-
-    var uiTextColor: UIColor {
-        switch self {
-        case .light: .label
-        case .sepia: UIColor(red: 0.235, green: 0.192, blue: 0.145, alpha: 1)
-        case .dark: UIColor(red: 0.918, green: 0.925, blue: 0.941, alpha: 1)
-        }
-    }
-
-    var mutedTextColor: Color {
-        switch self {
-        case .light: Color(.secondaryLabel)
-        case .sepia: Color(red: 0.486, green: 0.424, blue: 0.349)
-        case .dark: Color(red: 0.620, green: 0.643, blue: 0.686)
-        }
-    }
-
-    var highlightBackgroundColor: Color {
-        switch self {
-        case .light: Color.yellow.opacity(0.32)
-        case .sepia: Color.orange.opacity(0.24)
-        case .dark: Color.accentColor.opacity(0.30)
-        }
-    }
-
-    var uiHighlightColor: UIColor {
-        switch self {
-        case .light: UIColor.systemYellow.withAlphaComponent(0.35)
-        case .sepia: UIColor.systemOrange.withAlphaComponent(0.26)
-        case .dark: UIColor.systemBlue.withAlphaComponent(0.34)
-        }
-    }
-
-    var blockHighlightBackgroundColor: Color {
-        switch self {
-        case .light: Color.accentColor.opacity(0.08)
-        case .sepia: Color.orange.opacity(0.10)
-        case .dark: Color.accentColor.opacity(0.14)
-        }
-    }
-
+    /// Chrome (bars, sheets, menus, system text) scheme for the reader. Auto leaves the system in charge.
     var preferredColorScheme: ColorScheme? {
         switch self {
-        case .light: .light
-        case .sepia: .light
-        case .dark: .dark
+        case .auto: nil
+        case .white, .sepia: .light
+        case .gray, .black: .dark
         }
     }
+
+    // MARK: Palette
+
+    private struct Palette {
+        var background: UIColor
+        var secondaryBackground: UIColor
+        var text: UIColor
+        var muted: UIColor
+        var accent: UIColor
+        var separator: UIColor
+        /// Spoken-sentence highlight (the text being read aloud).
+        var spoken: UIColor
+        var blockTint: UIColor
+        var searchMatch: UIColor
+        var searchCurrent: UIColor
+    }
+
+    private static func hex(_ value: UInt32, alpha: CGFloat = 1) -> UIColor {
+        UIColor(
+            red: CGFloat((value >> 16) & 0xFF) / 255,
+            green: CGFloat((value >> 8) & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255,
+            alpha: alpha
+        )
+    }
+
+    private static let whitePalette = Palette(
+        background: hex(0xFFFFFF),
+        secondaryBackground: hex(0xF2F2F7),
+        text: hex(0x000000),
+        muted: hex(0x6C6C70),
+        accent: hex(0x007AFF),
+        separator: hex(0x3C3C43, alpha: 0.29),
+        spoken: hex(0xFFCC00, alpha: 0.38),
+        blockTint: hex(0x007AFF, alpha: 0.08),
+        searchMatch: hex(0xFFCC00, alpha: 0.35),
+        searchCurrent: hex(0xFF9500, alpha: 0.55)
+    )
+
+    private static let sepiaPalette = Palette(
+        background: hex(0xF8F1E3),
+        secondaryBackground: hex(0xEDE3CC),
+        text: hex(0x3B2F22),
+        muted: hex(0x7A6A55),
+        accent: hex(0x9A5B1C),
+        separator: hex(0x5B4636, alpha: 0.25),
+        spoken: hex(0xE0A030, alpha: 0.38),
+        blockTint: hex(0x9A5B1C, alpha: 0.10),
+        searchMatch: hex(0xE0A030, alpha: 0.35),
+        searchCurrent: hex(0xD2691E, alpha: 0.50)
+    )
+
+    private static let grayPalette = Palette(
+        background: hex(0x4A4A4D),
+        secondaryBackground: hex(0x3A3A3C),
+        text: hex(0xEDEDF0),
+        muted: hex(0xB4B4BA),
+        accent: hex(0x8EC5FF),
+        separator: hex(0xFFFFFF, alpha: 0.22),
+        spoken: hex(0xFFD60A, alpha: 0.34),
+        blockTint: hex(0x8EC5FF, alpha: 0.14),
+        searchMatch: hex(0xFFD60A, alpha: 0.32),
+        searchCurrent: hex(0xFF9F0A, alpha: 0.60)
+    )
+
+    private static let blackPalette = Palette(
+        background: hex(0x000000),
+        secondaryBackground: hex(0x1C1C1E),
+        text: hex(0xE5E5EA),
+        muted: hex(0x98989F),
+        accent: hex(0x4DA3FF),
+        separator: hex(0xFFFFFF, alpha: 0.20),
+        spoken: hex(0xFFD60A, alpha: 0.30),
+        blockTint: hex(0x4DA3FF, alpha: 0.16),
+        searchMatch: hex(0xFFD60A, alpha: 0.30),
+        searchCurrent: hex(0xFF9F0A, alpha: 0.58)
+    )
+
+    private static func dynamic(_ light: UIColor, _ dark: UIColor) -> UIColor {
+        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+
+    private static let autoPalette = Palette(
+        background: dynamic(whitePalette.background, blackPalette.background),
+        secondaryBackground: dynamic(whitePalette.secondaryBackground, blackPalette.secondaryBackground),
+        text: dynamic(whitePalette.text, blackPalette.text),
+        muted: dynamic(whitePalette.muted, blackPalette.muted),
+        accent: dynamic(whitePalette.accent, blackPalette.accent),
+        separator: dynamic(whitePalette.separator, blackPalette.separator),
+        spoken: dynamic(whitePalette.spoken, blackPalette.spoken),
+        blockTint: dynamic(whitePalette.blockTint, blackPalette.blockTint),
+        searchMatch: dynamic(whitePalette.searchMatch, blackPalette.searchMatch),
+        searchCurrent: dynamic(whitePalette.searchCurrent, blackPalette.searchCurrent)
+    )
+
+    private var palette: Palette {
+        switch self {
+        case .auto: Self.autoPalette
+        case .white: Self.whitePalette
+        case .sepia: Self.sepiaPalette
+        case .gray: Self.grayPalette
+        case .black: Self.blackPalette
+        }
+    }
+
+    // MARK: SwiftUI colours
+
+    var backgroundColor: Color { Color(uiColor: palette.background) }
+    var secondaryBackgroundColor: Color { Color(uiColor: palette.secondaryBackground) }
+    var textColor: Color { Color(uiColor: palette.text) }
+    var mutedTextColor: Color { Color(uiColor: palette.muted) }
+    /// Links, cross-references and the reader's tint.
+    var accentColor: Color { Color(uiColor: palette.accent) }
+    var separatorColor: Color { Color(uiColor: palette.separator) }
+    var highlightBackgroundColor: Color { Color(uiColor: palette.spoken) }
+    var blockHighlightBackgroundColor: Color { Color(uiColor: palette.blockTint) }
+    var searchMatchColor: Color { Color(uiColor: palette.searchMatch) }
+    var searchCurrentMatchColor: Color { Color(uiColor: palette.searchCurrent) }
+
+    // MARK: UIKit colours
+
+    var uiTextColor: UIColor { palette.text }
+    var uiMutedTextColor: UIColor { palette.muted }
+    var uiAccentColor: UIColor { palette.accent }
+    var uiHighlightColor: UIColor { palette.spoken }
+    var uiSearchMatchColor: UIColor { palette.searchMatch }
+    var uiSearchCurrentMatchColor: UIColor { palette.searchCurrent }
+
 }
 
 struct ReaderPreferences: Codable, Equatable {
-    var theme: ReaderTheme = .light
+    var theme: ReaderTheme = .auto
     var fontSize: Double = 19.0
     var lineSpacing: Double = 7.0
     var showSummaries: Bool = true
     var focusMode: Bool = false
 
     init(
-        theme: ReaderTheme = .light,
+        theme: ReaderTheme = .auto,
         fontSize: Double = 19.0,
         lineSpacing: Double = 7.0,
         showSummaries: Bool = true,

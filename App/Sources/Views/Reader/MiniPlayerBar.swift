@@ -13,7 +13,6 @@ struct MiniPlayerBar: View {
     var body: some View {
         VStack(spacing: 8) {
             ProgressView(value: playback.progressFraction)
-                .tint(.accentColor)
                 .progressViewStyle(.linear)
                 .accessibilityLabel("Playback progress")
                 .accessibilityValue("\(Int((playback.progressFraction * 100).rounded())) percent")
@@ -33,8 +32,7 @@ struct MiniPlayerBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
         .frame(maxWidth: horizontalSizeClass == .regular ? 680 : .infinity)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
@@ -138,7 +136,7 @@ struct MiniPlayerBar: View {
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.secondary.opacity(0.16)))
+                    .background(Capsule().fill(Color.secondary.opacity(0.18)))
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -156,5 +154,70 @@ struct MiniPlayerBar: View {
         } else {
             return String(format: "%.2fx", value)
         }
+    }
+}
+
+/// iPhone mini player: lives in the tab bar's bottom accessory. Tapping it opens the reader.
+struct MiniPlayerAccessoryView: View {
+    @Bindable var playback: PlaybackController
+    let onOpen: () -> Void
+
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+
+    private var isInline: Bool { placement == .inline }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: onOpen) {
+                HStack(spacing: 10) {
+                    Image(systemName: "doc.text.fill")
+                        .font(.body)
+                        .foregroundStyle(.tint)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(playback.paper?.title ?? "Not Playing")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if !isInline {
+                            Text(playback.isBuildingScript ? "Preparing speech..." : (playback.currentSectionTitle ?? "Ready"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Now playing: \(playback.paper?.title ?? "paper")")
+            .accessibilityHint("Opens the reader")
+
+            Button {
+                playback.togglePlayPause()
+            } label: {
+                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title3)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(playback.utterances.isEmpty || playback.isBuildingScript)
+            .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
+
+            Button {
+                playback.nextSection()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.title3)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(playback.utterances.isEmpty)
+            .accessibilityLabel("Next section")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
     }
 }
