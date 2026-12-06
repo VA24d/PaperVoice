@@ -8,6 +8,12 @@ public struct PDFImporter: PaperImporter {
     public init() {}
 
     public func importPaper(pdfURL: URL, assetsDir: URL) async throws -> Paper {
+        try await importPaper(pdfURL: pdfURL, assetsDir: assetsDir, originalFileName: nil)
+    }
+
+    /// `originalFileName` is the name the user imported. The app copies every PDF to `original.pdf`
+    /// first, so without it a PDF with no usable title would be called "original".
+    public func importPaper(pdfURL: URL, assetsDir: URL, originalFileName: String?) async throws -> Paper {
         guard let document = PDFDocument(url: pdfURL), document.pageCount > 0 else {
             throw ImportError.unreadablePDF
         }
@@ -23,7 +29,8 @@ public struct PDFImporter: PaperImporter {
 
         let metadataTitle = PDFTitleCleanup.usableMetadataTitle(
             document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
-        let fallbackTitle = metadataTitle ?? PDFTitleCleanup.titleFromFileName(pdfURL)
+        let fallbackTitle = metadataTitle
+            ?? PDFTitleCleanup.titleFromFileName(originalFileName.map { URL(fileURLWithPath: $0) } ?? pdfURL)
 
         // 3. Per-page structural detection (tables, figures, equations, footnotes) + column ordering
         var processedPages: [PageProcessedElements] = []

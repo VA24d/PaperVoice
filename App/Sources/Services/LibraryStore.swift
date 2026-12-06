@@ -52,6 +52,9 @@ final class LibraryStore {
         let stagedURL: URL
         let originalFileName: String
         let kind: ImportJobKind
+        /// Set for files from the Import folder. They are deleted only after their import succeeds, so an
+        /// app that is killed or reinstalled mid-import picks them up again on the next launch.
+        var dropFolderSource: URL? = nil
     }
 
     private var pendingJobs: [PendingImportJob] = []
@@ -162,14 +165,17 @@ final class LibraryStore {
         let files = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
             .filter { ["pdf", "epub", "papervoice"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        for file in files {
-            enqueueImports(urls: [file])
-            if let last = importQueue.last, case .failed = last.status { continue }
-            try? fm.removeItem(at: file)
+        let queued = Set(pendingJobs.compactMap { $0.dropFolderSource?.standardizedFileURL.path })
+            .union(activeDropFolderSources)
+        for file in files where !queued.contains(file.standardizedFileURL.path) {
+            enqueueImports(urls: [file], fromDropFolder: true)
         }
     }
 
-    func enqueueImports(urls: [URL]) {
+    /// Import-folder files whose job is running or failed this session; not enqueued again until relaunch.
+    private var activeDropFolderSources: Set<String> = []
+
+    func enqueueImports(urls: [URL], fromDropFolder: Bool = false) {
         guard !urls.isEmpty else { return }
 
         let stagingRoot = FileManager.default.temporaryDirectory
@@ -194,7 +200,8 @@ final class LibraryStore {
                     queueItemID: itemID,
                     stagedURL: stagedURL,
                     originalFileName: fileName,
-                    kind: kind
+                    kind: kind,
+                    dropFolderSource: fromDropFolder ? sourceURL : nil
                 ))
             } catch {
                 importQueue.append(ImportQueueItem(
@@ -234,8 +241,17 @@ final class LibraryStore {
 
         while !pendingJobs.isEmpty {
             let job = pendingJobs.removeFirst()
+            if let source = job.dropFolderSource {
+                activeDropFolderSources.insert(source.standardizedFileURL.path)
+            }
             defer {
                 try? FileManager.default.removeItem(at: job.stagedURL)
+                if let source = job.dropFolderSource,
+                   let item = importQueue.first(where: { $0.id == job.queueItemID }),
+                   case .succeeded = item.status {
+                    try? FileManager.default.removeItem(at: source)
+                    activeDropFolderSources.remove(source.standardizedFileURL.path)
+                }
             }
 
             switch job.kind {
@@ -315,7 +331,7 @@ final class LibraryStore {
             } catch {
                 updateQueueItem(queueItemID, status: .inProgress(.fallingBackToPDF))
                 activeImport?.phase = .fallingBackToPDF
-                importedPaper = try await Self.importWithPDF(pdfURL: destinationPDF, assetsDir: paperDir)
+                importedPaper = try await Self.importWithPDF(pdfURL: destinationPDF, assetsDir: paperDir, originalFileName: fileName)
             }
 
             updateQueueItem(queueItemID, status: .inProgress(.saving))
@@ -387,7 +403,7 @@ final class LibraryStore {
                 importedPaper = try await Self.importWithArxiv(pdfURL: destinationPDF, assetsDir: paperDir)
             } catch {
                 activeImport?.phase = .fallingBackToPDF
-                importedPaper = try await Self.importWithPDF(pdfURL: destinationPDF, assetsDir: paperDir)
+                importedPaper = try await Self.importWithPDF(pdfURL: destinationPDF, assetsDir: paperDir, originalFileName: fileName)
             }
 
             activeImport?.phase = .saving
@@ -471,7 +487,7 @@ final class LibraryStore {
             case .arxivHTML:
                 updatedPaper = try await Self.importWithArxiv(pdfURL: pdfURL, assetsDir: stagingDir)
             case .pdfOnDevice:
-                updatedPaper = try await Self.importWithPDF(pdfURL: pdfURL, assetsDir: stagingDir)
+                updatedPaper = try await Self.importWithPDF(pdfURL: pdfURL, assetsDir: stagingDir, originalFileName: nil)
             case .epub:
                 throw ImportError.parse("EPUB books cannot be re-imported from a PDF.")
             }
@@ -823,9 +839,9 @@ final class LibraryStore {
         return try await importer.importPaper(pdfURL: pdfURL, assetsDir: assetsDir)
     }
 
-    private nonisolated static func importWithPDF(pdfURL: URL, assetsDir: URL) async throws -> Paper {
+    private nonisolated static func importWithPDF(pdfURL: URL, assetsDir: URL, originalFileName: String?) async throws -> Paper {
         let importer = PDFImporter()
-        return try await importer.importPaper(pdfURL: pdfURL, assetsDir: assetsDir)
+        return try await importer.importPaper(pdfURL: pdfURL, assetsDir: assetsDir, originalFileName: originalFileName)
     }
 
     private nonisolated static func importWithEPUB(epubURL: URL, assetsDir: URL) async throws -> Paper {
