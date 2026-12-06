@@ -29,7 +29,11 @@ struct PaperVoiceApp: App {
                 }
             }
             .onOpenURL { url in
-                libraryStore.enqueueImports(urls: [url])
+                if let text = LinkImportService.linkText(from: url) {
+                    LinkImportService.shared.pendingLinkText = text
+                } else {
+                    libraryStore.enqueueImports(urls: [url])
+                }
             }
         }
         .commands {

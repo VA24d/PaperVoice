@@ -50,6 +50,8 @@ targets:
         product: GeminiClient
       - package: PaperCore
         product: Annotations
+      - package: PaperCore
+        product: LinkImport
       - package: SwiftMath
         product: SwiftMath
     settings:
@@ -78,6 +80,9 @@ targets:
           - local.papervoice.openPaper
         UIBackgroundModes:
           - audio
+        CFBundleURLTypes:
+          - CFBundleURLName: local.papervoice.links
+            CFBundleURLSchemes: [papervoice]
         CFBundleDocumentTypes:
           - CFBundleTypeName: PDF Document
             CFBundleTypeRole: Viewer

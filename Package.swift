@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "PaperQA", targets: ["PaperQA"]),
         .library(name: "GeminiClient", targets: ["GeminiClient"]),
         .library(name: "Annotations", targets: ["Annotations"]),
+        .library(name: "LinkImport", targets: ["LinkImport"]),
     ],
     dependencies: [
         .package(url: "https://github.com/scinfu/SwiftSoup.git", from: "2.7.0"),
@@ -34,6 +35,9 @@ let package = Package(
             dependencies: ["PaperModel", "SpeechScript"],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
+
+        .target(name: "LinkImport"),
+        .testTarget(name: "LinkImportTests", dependencies: ["LinkImport"]),
 
         .testTarget(name: "ArxivImportTests", dependencies: ["ArxivImport"], resources: [.copy("Fixtures")]),
         .testTarget(name: "EPUBImportTests", dependencies: ["EPUBImport"]),

@@ -37,6 +37,10 @@ struct LibraryView: View {
     @State private var selectedCollectionID: UUID?
 
     @State private var showingFileImporter = false
+    @State private var showingAddFromLink = false
+    @State private var addFromLinkText = ""
+    @State private var similarFor: Paper?
+    private let linkImportService = LinkImportService.shared
     @State private var showingSettings = false
     @State private var showingNewCollectionAlert = false
     @State private var newCollectionName = ""
@@ -278,10 +282,22 @@ struct LibraryView: View {
                         .controlSize(.small)
                 }
 
-                Button {
-                    showingFileImporter = true
+                Menu {
+                    Button {
+                        showingFileImporter = true
+                    } label: {
+                        Label("Import Files…", systemImage: "doc.badge.plus")
+                    }
+                    Button {
+                        addFromLinkText = ""
+                        showingAddFromLink = true
+                    } label: {
+                        Label("Add from Link…", systemImage: "link")
+                    }
                 } label: {
                     Label("Import", systemImage: "plus")
+                } primaryAction: {
+                    showingFileImporter = true
                 }
 
                 if !isEmbeddedInSplitView {
@@ -333,6 +349,23 @@ struct LibraryView: View {
         }
         .onChange(of: externalImportTrigger) { _, _ in
             showingFileImporter = true
+        }
+        .onChange(of: linkImportService.pendingLinkText, initial: true) { _, text in
+            guard let text else { return }
+            linkImportService.pendingLinkText = nil
+            addFromLinkText = text
+            showingAddFromLink = true
+        }
+        .sheet(isPresented: $showingAddFromLink) {
+            AddFromLinkSheet(
+                libraryStore: libraryStore,
+                service: linkImportService,
+                onChooseFromFiles: { showingFileImporter = true },
+                initialText: addFromLinkText
+            )
+        }
+        .sheet(item: $similarFor) { paper in
+            SimilarPapersView(paper: paper, libraryStore: libraryStore, linkService: linkImportService)
         }
         .onChange(of: externalSearchTrigger) { _, _ in
             isSearchPresented = true
@@ -838,6 +871,10 @@ struct LibraryView: View {
             collectionTargetPaper = paper
         }
 
+        Button("Similar Papers", systemImage: "sparkles.rectangle.stack") {
+            similarFor = paper
+        }
+
         if paper.shelf == .book {
             Button("Move to Papers", systemImage: "doc.text") {
                 libraryStore.setShelf(.paper, for: paper)
@@ -921,6 +958,10 @@ struct LibraryView: View {
                     showingFileImporter = true
                 }
                 .buttonStyle(.borderedProminent)
+                Button("Add from Link…") {
+                    addFromLinkText = ""
+                    showingAddFromLink = true
+                }
             }
         }
     }
