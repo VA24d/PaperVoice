@@ -90,6 +90,27 @@ enum InlineBuilder {
     private static let narrativeCiteRegex = try! NSRegularExpression(
         pattern: #"\b[A-Z][A-Za-z\-']+(?:\s+(?:and|&)\s+[A-Z][A-Za-z\-']+|\s+et\s+al\.?)\s*\((?:19|20)\d{2}[a-z]?\)"#
     )
+    /// Web addresses, DOIs and arXiv IDs printed in the text. PDFs carry them as plain text, so they
+    /// become `.link` inlines here to be tappable in the reader.
+    private static let linkRegex = try! NSRegularExpression(
+        pattern: #"(?:https?://|www\.)[^\s<>()\[\]"']+|\b(?:dx\.)?doi\.org/10\.\d{4,9}/[^\s<>"']+|\bdoi:\s?10\.\d{4,9}/[^\s<>"']+|\barXiv:\s?\d{4}\.\d{4,5}(?:v\d+)?"#,
+        options: [.caseInsensitive]
+    )
+
+    /// The address a matched link opens, or nil when the match is not a usable link.
+    static func linkURL(for matched: String) -> String? {
+        let lower = matched.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return matched }
+        if lower.hasPrefix("www.") || lower.hasPrefix("doi.org/") || lower.hasPrefix("dx.doi.org/") { return "https://" + matched }
+        if lower.hasPrefix("doi:") {
+            return "https://doi.org/" + matched.dropFirst(4).trimmingCharacters(in: .whitespaces)
+        }
+        if lower.hasPrefix("arxiv:") {
+            return "https://arxiv.org/abs/" + matched.dropFirst(6).trimmingCharacters(in: .whitespaces)
+        }
+        return nil
+    }
+
     private static let crossRefRegex = try! NSRegularExpression(
         pattern: #"\b(?:Figure|Fig\.|Table|Eq\.|Equation|Section|Sec\.|Appendix|Listing|Algorithm)\s+(?:\(?\d+(?:\.\d+)*\)?|[A-Z](?:\.\d+)*)\b"#
     )
@@ -264,6 +285,7 @@ enum InlineBuilder {
         enum MatchKind {
             case citation(keys: [String])
             case crossRef
+            case link(url: String)
         }
         struct Hit {
             var range: NSRange
@@ -292,6 +314,19 @@ enum InlineBuilder {
         for m in crossRefRegex.matches(in: str, range: fullRange) {
             hits.append(Hit(range: m.range, kind: .crossRef))
         }
+        for m in linkRegex.matches(in: str, range: fullRange) {
+            // Sentence punctuation after an address belongs to the sentence.
+            var range = m.range
+            while range.length > 0,
+                  let last = ns.substring(with: NSRange(location: NSMaxRange(range) - 1, length: 1)).unicodeScalars.first,
+                  ".,;:!?".unicodeScalars.contains(last) {
+                range.length -= 1
+            }
+            let matched = ns.substring(with: range)
+            if let url = linkURL(for: matched) {
+                hits.append(Hit(range: range, kind: .link(url: url)))
+            }
+        }
 
         guard !hits.isEmpty else { return [.text(str, style: style)] }
         hits.sort {
@@ -313,6 +348,8 @@ enum InlineBuilder {
                 out.append(.citation(display: matched, keys: keys))
             case .crossRef:
                 out.append(.crossRef(display: matched, targetBlockID: nil))
+            case .link(let url):
+                out.append(.link(text: matched, url: url))
             }
             cursor = hit.range.location + hit.range.length
         }

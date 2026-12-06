@@ -283,6 +283,32 @@ struct PDFImportUnitTests {
     }
 }
 
+@Suite("PDFImport link detection")
+struct PDFImportLinkTests {
+    private func links(_ inlines: [Inline]) -> [(String, String)] {
+        inlines.compactMap { if case .link(let t, let u) = $0 { return (t, u) } else { return nil } }
+    }
+
+    @Test("Bare URLs, www hosts and DOIs in PDF text become tappable links; trailing punctuation stays text")
+    func urlsBecomeLinks() {
+        let inlines = InlineBuilder.buildInlines(fromPlainText:
+            "Code is at https://github.com/VA24d/PaperVoice. See www.example.org/a_b, doi:10.1145/3597503.3639117 and arXiv:2504.04699 [3].")
+        let found = links(inlines)
+        #expect(found.map { $0.0 } == ["https://github.com/VA24d/PaperVoice", "www.example.org/a_b", "doi:10.1145/3597503.3639117", "arXiv:2504.04699"])
+        #expect(found.map { $0.1 } == ["https://github.com/VA24d/PaperVoice", "https://www.example.org/a_b",
+                                    "https://doi.org/10.1145/3597503.3639117", "https://arxiv.org/abs/2504.04699"])
+        // Citations still parse next to links, and the sentence end is plain text.
+        #expect(inlines.contains { if case .citation(let d, _) = $0 { return d == "[3]" } else { return false } })
+        if case .text(let tail, _)? = inlines.last { #expect(tail == ".") } else { Issue.record("expected trailing text") }
+    }
+
+    @Test("Plain prose with dots and colons is not linked")
+    func noFalseLinks() {
+        let inlines = InlineBuilder.buildInlines(fromPlainText: "We use e.g. Table 1 and ratio 3:1 at 10.5 seconds.")
+        #expect(links(inlines).isEmpty)
+    }
+}
+
 @Suite("PDFImport Post-pass Tests")
 struct PDFImportPostPassTests {
     private func para(_ id: String, _ text: String) -> Block {
