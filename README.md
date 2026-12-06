@@ -16,57 +16,84 @@
 <a href="docs/spec.md">Design spec</a>
 </p>
 
+<p align="center">
+<img src="docs/images/screenshots/library-books.png" width="19%" alt="Books shelf">
+<img src="docs/images/screenshots/reader-highlight.png" width="19%" alt="Reader with a highlighted sentence">
+<img src="docs/images/screenshots/reader-formula.png" width="19%" alt="Formula rendered in the reader">
+<img src="docs/images/screenshots/reader-table.png" width="19%" alt="Table with a highlighted row">
+<img src="docs/images/screenshots/notes.png" width="19%" alt="Highlights and notes">
+</p>
+
 ---
+
+## What it's for
+
+* Listening to research papers and books while commuting, walking, cooking or resting your eyes
+* Getting through dense papers by ear without the voice stumbling over formulas, tables, citations and acronyms
+* Keeping everything on your device: import, speech and the default question answering all run offline
+* Highlighting and taking notes as you listen, then finding them again across your library
 
 ## Features
 
-* Opens PDFs, arXiv papers and EPUB books, and rebuilds them into a clean reading view
-* Reads them with an on-device neural voice (Kokoro-82M). The text never leaves the phone
-* Speaks formulas as sentences, or symbol by symbol if you prefer
-* Summarises tables in a sentence or two, or reads every row
-* Expands abbreviations the paper defines: after "vulnerability detection (VD)", "VD" is read as the words
-* Skips citations, footnote marks, references and the appendix while reading
-* Ask about this paper: answers from the paper's own text, with sources you can tap
-* Highlights the sentence being read, with a focus mode and section folding
-* Background audio, lock-screen and AirPods controls, speed from 0.75x to 2.5x
-* A library modelled on Apple Books: covers, Continue shelf, collections, full-text search
-* iPad layout with a sidebar, split view, multiple windows, drag and drop and keyboard shortcuts
-* Syncs between devices through any folder in Files, such as iCloud Drive
+**Import**
+* PDFs, arXiv papers and EPUB books, rebuilt into a clean, reflowed reading view
+* arXiv papers use arXiv's HTML version, so tables keep their real cells and formulas keep their LaTeX
+* Other PDFs are converted on the device: headers, footers and page numbers removed, two-column pages read in order
+* Long PDF books and textbooks read in full; DRM-protected EPUBs are refused with a message
+
+**Listening**
+* Two on-device neural voices, Kokoro-82M and Pocket TTS, downloaded on first use; the Apple voices work with no download
+* Background audio, lock-screen and AirPods controls
+* Speed from 0.75x to 2.5x
+* Formulas spoken as a sentence about what they mean, or symbol by symbol
+* Tables summarised in a sentence or two, or read row by row
+* Abbreviations the paper defines read as words: after "vulnerability detection (VD)", "VD" is read in full
+* Citations, footnote marks, references and the appendix skipped
+
+**Reading**
+* The sentence being read is highlighted; focus mode dims the rest
+* Figures and tables move next to the paragraph that first mentions them
+* Short "In short" summaries at the top of each section
+* Find in paper (⌘F) searches text, table cells, captions and formulas
+
+**Highlights and notes**
+* Highlight a sentence, a table row or a whole formula in one or two taps, in five colours
+* Add typed or handwritten notes; Apple Pencil snaps highlights to the text on iPad
+* One list of every highlight and note, filterable and exportable as Markdown
+
+**Ask about this paper**
+* Answers from the paper's own text, with numbered sources that jump to the paragraph, table or equation
+* Runs on the device with Apple Intelligence by default
+* Optional Gemini engine with your own API key: it reads the whole paper and can search the web, with web sources shown as links. The key stays in the Keychain, and the paper's text goes to Google only when you pick Gemini
+
+**Library**
+* Modelled on Apple Books: covers, a Continue shelf, collections and full-text search
+* Separate Papers, Books and Notes tabs; long PDFs without an abstract go to Books on their own, and any item can be moved
+* iPad sidebar, split view, multiple windows, drag and drop and keyboard shortcuts
+* Sync between iPhone and iPad through any folder in Files, such as iCloud Drive
 
 Listen to [41 seconds of the voice](docs/kokoro-sample-r2vul.m4a) reading a heading, a sentence, an equation and a table row from the R2Vul paper.
 
 ## Installing
 
-PaperVoice is not on the App Store. The easiest way to get it is SideStore or AltStore. Add this source:
+* **SideStore or AltStore (no Mac needed).** Add this source, then tap **Get**:
 
-```
-https://github.com/VA24d/PaperVoice/releases/latest/download/altstore-source.json
-```
+  ```
+  https://github.com/VA24d/PaperVoice/releases/latest/download/altstore-source.json
+  ```
 
-Then tap **Get**. SideStore signs the app with your own Apple ID and refreshes it over Wi-Fi.
+* **Xcode on a Mac, with a free Apple ID:**
 
-With a Mac, you can also build it yourself with a free Apple ID and keep it signed automatically:
+  ```console
+  brew install xcodegen
+  DEVELOPMENT_TEAM=YOURTEAMID make device               # build and install over USB or Wi-Fi
+  DEVELOPMENT_TEAM=YOURTEAMID make auto-deploy-install  # renew the 7-day signature over Wi-Fi
+  ```
 
-```console
-brew install xcodegen
-DEVELOPMENT_TEAM=YOURTEAMID make device               # build and install over USB or Wi-Fi
-DEVELOPMENT_TEAM=YOURTEAMID make auto-deploy-install  # renew the 7-day signature over Wi-Fi
-```
+* **Requirements:** iOS or iPadOS 26. Formula explanations, table summaries and questions need Apple Intelligence; without it, formulas are read symbol by symbol and tables row by row.
 
 > [!NOTE]
-> A free Apple ID signs apps for 7 days. `make auto-deploy-install` adds a LaunchAgent that renews the signature, and installs new commits from `main`, whenever the phone is on the same Wi-Fi. [docs/install.md](docs/install.md) has the full steps and troubleshooting.
-
-Requires iOS or iPadOS 26. Formula explanations, table summaries and questions use Apple Intelligence; without it the app reads formulas symbol by symbol and table rows in full.
-
-## How it reads a paper
-
-**arXiv papers.** If a PDF is on arXiv, the app downloads arXiv's HTML version, so tables keep their real cells and every formula keeps its LaTeX.
-
-**Other PDFs.** PDFKit and Apple's Vision document reader convert them on the device. Page headers, footers, page numbers and the arXiv margin stamp are removed, two-column pages are read left column first, and paragraphs split by a column or page break are joined again.
-
-**Formulas.** By default the voice says what a formula means, in a sentence from Apple's on-device model. In symbol mode, `\mathcal{L}_{\text{SFT}}=-\frac{1}{n}\sum_{i=1}^{n}\log P(r_i^+ \mid x_i;\theta)` becomes "L sub S F T equals minus 1 over n the sum from i equals 1 to n of log P of r sub i plus given x sub i, theta".
-
-**Books.** EPUB 2 and 3 books import with cover, chapters, footnotes, tables, images and MathML; DRM-protected books are refused with a message. Long PDFs such as textbooks read in full, even when a table of contents or an "Appendixes" entry appears in the first pages.
+> A free Apple ID signs apps for 7 days. SideStore refreshes the signature on the phone; `make auto-deploy-install` adds a LaunchAgent that renews it, and installs new commits from `main`, whenever the phone is on the same Wi-Fi. [docs/install.md](docs/install.md) has the full steps and troubleshooting.
 
 ## Building
 
