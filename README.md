@@ -41,6 +41,8 @@
 * arXiv papers use arXiv's HTML version, so tables keep their real cells and formulas keep their LaTeX
 * Other PDFs are converted on the device: headers, footers and page numbers removed, two-column pages read in order
 * Long PDF books and textbooks read in full; DRM-protected EPUBs are refused with a message
+* Add a paper from an arXiv, ACM, IEEE or DOI link; PaperVoice finds a free copy through OpenAlex, and says so when there isn't one
+* Share a link from Safari or any app with the Add Paper from Link shortcut ([setup](docs/install.md#sharing-links-to-papervoice))
 
 **Listening**
 * Two on-device neural voices, Kokoro-82M and Pocket TTS, downloaded on first use; the Apple voices work with no download
@@ -50,17 +52,21 @@
 * Tables summarised in a sentence or two, or read row by row
 * Abbreviations the paper defines read as words: after "vulnerability detection (VD)", "VD" is read in full
 * Citations, footnote marks, references and the appendix skipped
+* Technical words said properly: "capabilities", plural acronyms like "LLMs", and words such as "conduct" or "present" stressed as a verb or a noun depending on the sentence
 
 **Reading**
 * The sentence being read is highlighted; focus mode dims the rest
 * Figures and tables move next to the paragraph that first mentions them
 * Short "In short" summaries at the top of each section
 * Find in paper (⌘F) searches text, table cells, captions and formulas
+* Switch between the reflowed text and the original PDF at the same spot; in the PDF, the page follows the voice
+* Five themes like Apple Books: Auto, White, Sepia, Gray and Black; with Dim Light on, Auto turns gray or black when you lower the screen brightness
+* Full screen reading (⌃⌘F on iPad); tap to bring the controls back
 
 **Highlights and notes**
 * Highlight a sentence, a table row or a whole formula in one or two taps, in five colours
 * Add typed or handwritten notes; Apple Pencil snaps highlights to the text on iPad
-* One list of every highlight and note, filterable and exportable as Markdown
+* One list of every highlight and note, filterable and exportable as Markdown, with formulas shown as rendered math
 
 **Ask about this paper**
 * Answers from the paper's own text, with numbered sources that jump to the paragraph, table or equation
@@ -70,6 +76,8 @@
 **Library**
 * Modelled on Apple Books: covers, a Continue shelf, collections and full-text search
 * Separate Papers, Books and Notes tabs; long PDFs without an abstract go to Books on their own, and any item can be moved
+* Topics sorted on the device with Apple Intelligence, such as Software Engineering › Agentic Testing; edit any paper's topics yourself
+* Similar Papers, Cited by and References for any paper, from Semantic Scholar and OpenAlex
 * iPad sidebar, split view, multiple windows, drag and drop and keyboard shortcuts
 * Sync between iPhone and iPad through any folder in Files, such as iCloud Drive
 
