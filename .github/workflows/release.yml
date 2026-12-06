@@ -27,7 +27,8 @@ jobs:
       - name: Select newest Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          # Newest installed Xcode, betas included: the app is developed against Xcode 27.
+          xcode-version: latest
 
       - name: Version
         id: version
@@ -43,7 +44,23 @@ jobs:
         env:
           APP_VERSION: ${{ steps.version.outputs.version }}
           APP_BUILD: ${{ steps.version.outputs.build }}
-        run: ./App/scripts/build-ipa.sh
+        run: |
+          xcodebuild -version
+          set -o pipefail
+          # Full xcodebuild output overflows the job log; keep it as an artifact and print the errors.
+          if ! ./App/scripts/build-ipa.sh > build.log 2>&1; then
+            grep -E "error:|\*\* (ARCHIVE|BUILD) FAILED" build.log | sort -u | head -60
+            exit 1
+          fi
+          tail -3 build.log
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - name: Write AltStore source
         env:
