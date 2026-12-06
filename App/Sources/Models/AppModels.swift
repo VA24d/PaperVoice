@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 extension UTType {
     static let papervoicePaper = UTType(exportedAs: "local.papervoice.paper")
+    static let epubBook = UTType("org.idpf.epub-container") ?? UTType(filenameExtension: "epub") ?? .data
 }
 
 struct PaperCollection: Codable, Identifiable, Hashable, Sendable {
@@ -56,6 +57,27 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable {
         case .recentlyOpened: "Recently Opened"
         case .recentlyAdded: "Recently Added"
         case .title: "Title"
+        }
+    }
+}
+
+enum LibraryLayoutMode: String, CaseIterable, Codable, Identifiable {
+    case grid
+    case list
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .grid: "Grid"
+        case .list: "List"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .grid: "square.grid.2x2"
+        case .list: "list.bullet"
         }
     }
 }

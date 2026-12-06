@@ -12,6 +12,9 @@ struct LibraryView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
+    @AppStorage("libraryLayoutMode") private var layoutModeRaw: String = LibraryLayoutMode.grid.rawValue
+
+    @State private var coverService = CoverService()
     @State private var searchQuery = ""
     @State private var sortOrder: LibrarySortOrder = .recentlyOpened
     @State private var selectedCollectionID: UUID?
@@ -20,10 +23,15 @@ struct LibraryView: View {
     @State private var showingSettings = false
     @State private var showingNewCollectionAlert = false
     @State private var newCollectionName = ""
+    @State private var detailTargetPaper: Paper?
     @State private var collectionTargetPaper: Paper?
     @State private var renameTargetCollection: PaperCollection?
     @State private var renameCollectionText = ""
     @State private var importPickerError: String?
+
+    private var layoutMode: LibraryLayoutMode {
+        LibraryLayoutMode(rawValue: layoutModeRaw) ?? .grid
+    }
 
     private var displayedPapers: [Paper] {
         libraryStore.filteredPapers(
@@ -33,35 +41,70 @@ struct LibraryView: View {
         )
     }
 
-    private var continuePaper: Paper? {
+    private var continueItems: [ContinueShelfItem] {
         guard searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               selectedCollectionID == nil else {
-            return nil
+            return []
         }
-        return libraryStore.continueListeningPaper
+
+        let inProgress: [ContinueShelfItem] = libraryStore.papers.compactMap { paper in
+            guard let progress = libraryStore.progress(for: paper.id) else { return nil }
+            // Finished papers leave the Continue shelf, as in Apple Books.
+            guard libraryStore.progressFraction(for: paper) < 0.98 else { return nil }
+            let lastOpened = max(progress.updatedAt, libraryStore.lastOpenedDate(for: paper))
+            return ContinueShelfItem(
+                id: paper.id,
+                paper: paper,
+                progressFraction: libraryStore.progressFraction(for: paper),
+                lastOpened: lastOpened
+            )
+        }
+        .sorted { $0.lastOpened > $1.lastOpened }
+
+        if !inProgress.isEmpty {
+            return Array(inProgress.prefix(8))
+        }
+
+        if let fallback = libraryStore.continueListeningPaper,
+           libraryStore.progressFraction(for: fallback) < 0.98 {
+            return [
+                ContinueShelfItem(
+                    id: fallback.id,
+                    paper: fallback,
+                    progressFraction: libraryStore.progressFraction(for: fallback),
+                    lastOpened: libraryStore.lastOpenedDate(for: fallback)
+                )
+            ]
+        }
+
+        return []
+    }
+
+    private var showMiniPlayer: Bool {
+        playback.paper != nil && !playback.utterances.isEmpty
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Group {
-                if horizontalSizeClass == .regular {
-                    iPadGridBody
+                if layoutMode == .grid {
+                    gridBody
                 } else {
-                    iPhoneListBody
+                    listBody
                 }
             }
             .refreshable {
                 await syncService.syncIfConfigured(libraryStore: libraryStore)
             }
 
-            if playback.paper != nil && !playback.utterances.isEmpty {
+            if showMiniPlayer {
                 MiniPlayerBar(playback: playback)
             }
         }
-        .navigationTitle("PaperVoice")
+        .navigationTitle("Library")
         .searchable(text: $searchQuery, prompt: "Search title, author, or text")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItemGroup(placement: .topBarLeading) {
                 Menu {
                     Picker("Sort", selection: $sortOrder) {
                         ForEach(LibrarySortOrder.allCases) { order in
@@ -71,6 +114,18 @@ struct LibraryView: View {
                 } label: {
                     Label("Sort", systemImage: "arrow.up.arrow.down")
                 }
+
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        layoutModeRaw = (layoutMode == .grid ? LibraryLayoutMode.list : .grid).rawValue
+                    }
+                } label: {
+                    Label(
+                        layoutMode == .grid ? "List View" : "Grid View",
+                        systemImage: layoutMode == .grid ? LibraryLayoutMode.list.systemImage : LibraryLayoutMode.grid.systemImage
+                    )
+                }
+                .accessibilityLabel(layoutMode == .grid ? "Switch to list view" : "Switch to grid view")
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -94,7 +149,7 @@ struct LibraryView: View {
         }
         .fileImporter(
             isPresented: $showingFileImporter,
-            allowedContentTypes: [.pdf, .papervoicePaper],
+            allowedContentTypes: [.pdf, .papervoicePaper, .epubBook],
             allowsMultipleSelection: true
         ) { result in
             switch result {
@@ -118,6 +173,30 @@ struct LibraryView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $detailTargetPaper) { paper in
+            PaperDetailSheet(
+                paper: paper,
+                libraryStore: libraryStore,
+                coverService: coverService,
+                playback: playback,
+                onRead: {
+                    openPaper(paper, autoPlay: false)
+                },
+                onListen: {
+                    resumeOrOpenSpeech(for: paper)
+                },
+                onManageCollections: {
+                    detailTargetPaper = nil
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        collectionTargetPaper = paper
+                    }
+                },
+                onDelete: {
+                    deletePaper(paper)
+                }
+            )
         }
         .sheet(item: $collectionTargetPaper) { paper in
             PaperCollectionsSheet(paper: paper, libraryStore: libraryStore)
@@ -154,9 +233,126 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - iPhone List Layout
+    // MARK: - Grid Layout
 
-    private var iPhoneListBody: some View {
+    private var gridColumns: [GridItem] {
+        if horizontalSizeClass == .regular {
+            return [GridItem(.adaptive(minimum: 185, maximum: 235), spacing: 22, alignment: .top)]
+        } else {
+            return [GridItem(.adaptive(minimum: 148, maximum: 205), spacing: 16, alignment: .top)]
+        }
+    }
+
+    private var horizontalSectionPadding: CGFloat {
+        horizontalSizeClass == .regular ? 24 : 16
+    }
+
+    private var gridBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if !libraryStore.importQueue.isEmpty {
+                    ImportQueueSectionView(libraryStore: libraryStore)
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .padding(.horizontal, horizontalSectionPadding)
+                }
+
+                if !libraryStore.collections.isEmpty || !libraryStore.papers.isEmpty {
+                    collectionChipsBar(horizontalPadding: horizontalSectionPadding)
+                }
+
+                if !continueItems.isEmpty {
+                    ContinueShelfView(
+                        items: continueItems,
+                        coverService: coverService,
+                        libraryStore: libraryStore,
+                        activePlaybackPaperID: playback.paper?.id,
+                        isPlaybackActive: playback.isPlaying,
+                        livePlaybackFraction: playback.utterances.isEmpty ? nil : playback.progressFraction,
+                        onOpen: { paper in
+                            openPaper(paper, autoPlay: false)
+                        },
+                        onResume: { paper in
+                            resumeOrOpenSpeech(for: paper)
+                        },
+                        contextMenu: { paper in
+                            paperContextMenu(for: paper)
+                        }
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 14) {
+                    if !displayedPapers.isEmpty {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(selectedCollectionName ?? "All Papers")
+                                .font(.title3.weight(.bold))
+                                .accessibilityAddTraits(.isHeader)
+
+                            Text("\(displayedPapers.count)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+
+                            Spacer()
+                        }
+                        .padding(.horizontal, horizontalSectionPadding)
+                    }
+
+                    if displayedPapers.isEmpty {
+                        emptyStateView
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 36)
+                            .padding(.horizontal, horizontalSectionPadding)
+                    } else {
+                        LazyVGrid(columns: gridColumns, spacing: horizontalSizeClass == .regular ? 24 : 20) {
+                            ForEach(displayedPapers) { paper in
+                                let entry = coverService.entry(for: paper.id)
+                                let fraction = effectiveProgressFraction(for: paper)
+                                let isPlaying = playback.paper?.id == paper.id && playback.isPlaying
+
+                                Button {
+                                    openPaper(paper, autoPlay: false)
+                                } label: {
+                                    PaperGridCardView(
+                                        paper: paper,
+                                        entry: entry,
+                                        progressFraction: fraction,
+                                        isPlaying: isPlaying
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    paperContextMenu(for: paper)
+                                } preview: {
+                                    PaperContextPreview(
+                                        paper: paper,
+                                        entry: entry,
+                                        progressFraction: fraction
+                                    )
+                                }
+                                .task(id: coverTaskID(for: paper)) {
+                                    await coverService.ensureLoaded(
+                                        for: paper,
+                                        paperDirectory: libraryStore.paperDirectory(for: paper.id)
+                                    )
+                                }
+                            }
+                        }
+                        .padding(.horizontal, horizontalSectionPadding)
+                    }
+                }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, showMiniPlayer ? 96 : 24)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    // MARK: - List Layout
+
+    private var listBody: some View {
         List {
             if !libraryStore.importQueue.isEmpty {
                 Section {
@@ -166,26 +362,36 @@ struct LibraryView: View {
 
             if !libraryStore.collections.isEmpty || !libraryStore.papers.isEmpty {
                 Section {
-                    collectionChipsBar
+                    collectionChipsBar(horizontalPadding: 0)
                         .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
             }
 
-            if let continuePaper {
-                Section("Continue Listening") {
-                    ContinueListeningRow(
-                        paper: continuePaper,
-                        progressFraction: libraryStore.progressFraction(for: continuePaper),
-                        lastOpened: libraryStore.lastOpenedDate(for: continuePaper),
-                        onOpen: {
-                            navigationPath.append(PaperNavigationTarget(paperID: continuePaper.id, autoPlay: false))
+            if !continueItems.isEmpty {
+                Section {
+                    ContinueShelfView(
+                        items: continueItems,
+                        coverService: coverService,
+                        libraryStore: libraryStore,
+                        activePlaybackPaperID: playback.paper?.id,
+                        isPlaybackActive: playback.isPlaying,
+                        livePlaybackFraction: playback.utterances.isEmpty ? nil : playback.progressFraction,
+                        horizontalPadding: 0,
+                        onOpen: { paper in
+                            openPaper(paper, autoPlay: false)
                         },
-                        onResume: {
-                            navigationPath.append(PaperNavigationTarget(paperID: continuePaper.id, autoPlay: true))
+                        onResume: { paper in
+                            resumeOrOpenSpeech(for: paper)
+                        },
+                        contextMenu: { paper in
+                            paperContextMenu(for: paper)
                         }
                     )
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             }
 
@@ -196,16 +402,22 @@ struct LibraryView: View {
                         .listRowSeparator(.hidden)
                 }
             } else {
-                Section("Papers (\(displayedPapers.count))") {
+                Section("\(selectedCollectionName ?? "All Papers") (\(displayedPapers.count))") {
                     ForEach(displayedPapers) { paper in
+                        let entry = coverService.entry(for: paper.id)
+                        let fraction = effectiveProgressFraction(for: paper)
+                        let isPlaying = playback.paper?.id == paper.id && playback.isPlaying
+
                         Button {
-                            navigationPath.append(PaperNavigationTarget(paperID: paper.id, autoPlay: false))
+                            openPaper(paper, autoPlay: false)
                         } label: {
                             PaperRowView(
                                 paper: paper,
-                                progressFraction: libraryStore.progressFraction(for: paper),
+                                entry: entry,
+                                progressFraction: fraction,
                                 lastOpened: libraryStore.lastOpenedDate(for: paper),
-                                collections: libraryStore.collections(for: paper.id)
+                                collections: libraryStore.collections(for: paper.id),
+                                isPlaying: isPlaying
                             )
                         }
                         .buttonStyle(.plain)
@@ -218,6 +430,18 @@ struct LibraryView: View {
                         }
                         .contextMenu {
                             paperContextMenu(for: paper)
+                        } preview: {
+                            PaperContextPreview(
+                                paper: paper,
+                                entry: entry,
+                                progressFraction: fraction
+                            )
+                        }
+                        .task(id: coverTaskID(for: paper)) {
+                            await coverService.ensureLoaded(
+                                for: paper,
+                                paperDirectory: libraryStore.paperDirectory(for: paper.id)
+                            )
                         }
                     }
                 }
@@ -225,88 +449,43 @@ struct LibraryView: View {
         }
         .listStyle(.insetGrouped)
         .safeAreaInset(edge: .bottom) {
-            if playback.paper != nil && !playback.utterances.isEmpty {
+            if showMiniPlayer {
                 Color.clear.frame(height: 82)
             }
         }
     }
 
-    // MARK: - iPad Grid Layout
+    // MARK: - Helpers & Subviews
 
-    private var iPadGridBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if !libraryStore.importQueue.isEmpty {
-                    ImportQueueSectionView(libraryStore: libraryStore)
-                        .padding(14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14)
-                                .fill(Color(.secondarySystemGroupedBackground))
-                        )
-                }
-
-                collectionChipsBar
-
-                if let continuePaper {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Continue Listening")
-                            .font(.headline)
-                            .foregroundStyle(.secondary)
-
-                        ContinueListeningRow(
-                            paper: continuePaper,
-                            progressFraction: libraryStore.progressFraction(for: continuePaper),
-                            lastOpened: libraryStore.lastOpenedDate(for: continuePaper),
-                            onOpen: {
-                                navigationPath.append(PaperNavigationTarget(paperID: continuePaper.id, autoPlay: false))
-                            },
-                            onResume: {
-                                navigationPath.append(PaperNavigationTarget(paperID: continuePaper.id, autoPlay: true))
-                            }
-                        )
-                        .padding(14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14)
-                                .fill(Color(.secondarySystemGroupedBackground))
-                        )
-                    }
-                }
-
-                if displayedPapers.isEmpty {
-                    emptyStateView
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 40)
-                } else {
-                    let columns = [GridItem(.adaptive(minimum: 300, maximum: 420), spacing: 16)]
-                    LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(displayedPapers) { paper in
-                            Button {
-                                navigationPath.append(PaperNavigationTarget(paperID: paper.id, autoPlay: false))
-                            } label: {
-                                PaperCardView(
-                                    paper: paper,
-                                    progressFraction: libraryStore.progressFraction(for: paper),
-                                    lastOpened: libraryStore.lastOpenedDate(for: paper),
-                                    collections: libraryStore.collections(for: paper.id)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                paperContextMenu(for: paper)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding()
-            .padding(.bottom, (playback.paper != nil && !playback.utterances.isEmpty) ? 90 : 20)
-        }
-        .background(Color(.systemGroupedBackground))
+    private var selectedCollectionName: String? {
+        guard let selectedCollectionID else { return nil }
+        return libraryStore.collections.first(where: { $0.id == selectedCollectionID })?.name
     }
 
-    // MARK: - Subviews & Menus
+    private func coverTaskID(for paper: Paper) -> String {
+        "\(paper.id.uuidString)-\(paper.blocks.count)-\(paper.coverImagePath ?? "")"
+    }
 
-    private var collectionChipsBar: some View {
+    private func effectiveProgressFraction(for paper: Paper) -> Double {
+        if playback.paper?.id == paper.id && !playback.utterances.isEmpty {
+            return playback.progressFraction
+        }
+        return libraryStore.progressFraction(for: paper)
+    }
+
+    private func openPaper(_ paper: Paper, autoPlay: Bool) {
+        navigationPath.append(PaperNavigationTarget(paperID: paper.id, autoPlay: autoPlay))
+    }
+
+    private func resumeOrOpenSpeech(for paper: Paper) {
+        if playback.paper?.id == paper.id && !playback.utterances.isEmpty {
+            playback.togglePlayPause()
+        } else {
+            openPaper(paper, autoPlay: true)
+        }
+    }
+
+    private func collectionChipsBar(horizontalPadding: CGFloat) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 collectionChip(title: "All", isSelected: selectedCollectionID == nil) {
@@ -345,7 +524,7 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, horizontalSizeClass == .regular ? 0 : 16)
+            .padding(.horizontal, horizontalPadding)
         }
     }
 
@@ -365,6 +544,10 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func paperContextMenu(for paper: Paper) -> some View {
+        Button("Details…", systemImage: "info.circle") {
+            detailTargetPaper = paper
+        }
+
         Button("Collections…", systemImage: "tag") {
             collectionTargetPaper = paper
         }
@@ -401,17 +584,17 @@ struct LibraryView: View {
         ContentUnavailableView {
             Label(
                 libraryStore.papers.isEmpty ? "No Papers Yet" : "No Matching Papers",
-                systemImage: "doc.richtext"
+                systemImage: "books.vertical"
             )
         } description: {
             if libraryStore.papers.isEmpty {
-                Text("Import one or more scientific PDFs from Files, or share a PDF into PaperVoice.")
+                Text("Import scientific PDFs, EPUBs, or .papervoice packages from Files, or share a document into PaperVoice.")
             } else {
                 Text("Try clearing your search or collection filter.")
             }
         } actions: {
             if libraryStore.papers.isEmpty {
-                Button("Import PDFs") {
+                Button("Import Documents") {
                     showingFileImporter = true
                 }
                 .buttonStyle(.borderedProminent)
@@ -423,6 +606,7 @@ struct LibraryView: View {
         if playback.paper?.id == paper.id {
             playback.stop()
         }
+        coverService.invalidate(paperID: paper.id)
         libraryStore.delete(paper: paper)
     }
 
@@ -454,190 +638,179 @@ struct PaperNavigationTarget: Hashable, Identifiable {
     let autoPlay: Bool
 }
 
-// MARK: - Supporting Rows & Cards
+// MARK: - Grid Card & List Row
 
-private struct ContinueListeningRow: View {
+private struct PaperGridCardView: View {
     let paper: Paper
+    let entry: CoverEntry
     let progressFraction: Double
-    let lastOpened: Date
-    let onOpen: () -> Void
-    let onResume: () -> Void
+    let isPlaying: Bool
+
+    private var percentText: String {
+        let pct = Int((progressFraction * 100).rounded())
+        if pct >= 99 { return "Done" }
+        if pct > 0 { return "\(pct)%" }
+        return "New"
+    }
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
+            PaperCoverArtView(
+                paper: paper,
+                entry: entry,
+                cornerRadius: 9,
+                isPlaying: isPlaying,
+                showShadow: true,
+                fixedAspect: true
+            )
+
+            VStack(alignment: .leading, spacing: 3) {
                 Text(paper.title)
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(2)
+                    .multilineTextAlignment(.leading)
 
                 if !paper.authors.isEmpty {
-                    Text(paper.authors.prefix(3).joined(separator: ", "))
+                    Text(paper.authors.prefix(2).joined(separator: ", "))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+            }
 
-                ProgressView(value: progressFraction)
-                    .tint(.accentColor)
-
-                HStack {
-                    Text("\(Int((progressFraction * 100).rounded()))% read")
-                    Text("•")
-                    Text(lastOpened, style: .relative)
+            VStack(alignment: .leading, spacing: 5) {
+                if progressFraction > 0 {
+                    ProgressView(value: progressFraction)
+                        .tint(entry.dominantColor?.color ?? .accentColor)
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpen)
 
-            Button(action: onResume) {
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 38))
-                    .symbolRenderingMode(.hierarchical)
+                HStack(spacing: 6) {
+                    SourceBadgeView(source: paper.source, compact: true)
+
+                    Spacer(minLength: 4)
+
+                    Text(percentText)
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Resume listening")
         }
-        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityDescription)
+        .accessibilityHint("Double tap to read, press and hold for options")
+    }
+
+    private var accessibilityDescription: String {
+        var parts = [paper.title]
+        if !paper.authors.isEmpty {
+            parts.append("by \(paper.authors.prefix(2).joined(separator: ", "))")
+        }
+        parts.append(paper.source.badgeLabel)
+        let pct = Int((progressFraction * 100).rounded())
+        if pct > 0 {
+            parts.append("\(pct) percent read")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 
 private struct PaperRowView: View {
     let paper: Paper
+    let entry: CoverEntry
     let progressFraction: Double
     let lastOpened: Date
     let collections: [PaperCollection]
+    let isPlaying: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(paper.title)
-                .font(.headline)
-                .lineLimit(2)
+        HStack(alignment: .top, spacing: 12) {
+            PaperCoverArtView(
+                paper: paper,
+                entry: entry,
+                cornerRadius: 6,
+                isPlaying: isPlaying,
+                showShadow: true,
+                fixedAspect: true
+            )
+            .frame(width: 54, height: 73)
 
-            if !paper.authors.isEmpty {
-                Text(paper.authors.prefix(4).joined(separator: ", "))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(paper.title)
+                    .font(.headline)
+                    .lineLimit(2)
 
-            HStack(spacing: 6) {
-                if let arxivID = paper.arxivID, !arxivID.isEmpty {
-                    Text("arXiv:\(arxivID)")
-                        .font(.caption2.monospaced())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                if !paper.authors.isEmpty {
+                    Text(paper.authors.prefix(4).joined(separator: ", "))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
-                Text(paper.source == .arxivHTML ? "arXiv" : "PDF")
-                    .font(.caption2.weight(.medium))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                    .foregroundStyle(Color.accentColor)
+                HStack(spacing: 6) {
+                    SourceBadgeView(source: paper.source, compact: true)
 
-                ForEach(collections.prefix(2)) { col in
-                    Text(col.name)
+                    if let arxivID = paper.arxivID, !arxivID.isEmpty {
+                        Text("arXiv:\(arxivID)")
+                            .font(.caption2.monospaced())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.secondary.opacity(0.14)))
+                    }
+
+                    ForEach(collections.prefix(2)) { col in
+                        Text(col.name)
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                    }
+
+                    Spacer()
+
+                    Text(lastOpened, style: .relative)
                         .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                        .foregroundStyle(.secondary)
                 }
 
-                Spacer()
+                HStack(spacing: 8) {
+                    ProgressView(value: progressFraction)
+                        .tint(entry.dominantColor?.color ?? .accentColor)
 
-                Text(lastOpened, style: .relative)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    if progressFraction > 0 {
+                        Text("\(Int((progressFraction * 100).rounded()))%")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
-
-            ProgressView(value: progressFraction)
-                .tint(.accentColor)
         }
         .padding(.vertical, 4)
     }
 }
 
-private struct PaperCardView: View {
-    let paper: Paper
-    let progressFraction: Double
-    let lastOpened: Date
-    let collections: [PaperCollection]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                if let arxivID = paper.arxivID, !arxivID.isEmpty {
-                    Text("arXiv:\(arxivID)")
-                        .font(.caption2.monospaced())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                }
-
-                Text(paper.source == .arxivHTML ? "arXiv" : "PDF")
-                    .font(.caption2.weight(.medium))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                    .foregroundStyle(Color.accentColor)
-
-                Spacer()
-
-                Text(lastOpened, style: .relative)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            Text(paper.title)
-                .font(.headline)
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
-
-            if !paper.authors.isEmpty {
-                Text(paper.authors.prefix(4).joined(separator: ", "))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-
-            Spacer(minLength: 4)
-
-            if !collections.isEmpty {
-                HStack(spacing: 4) {
-                    ForEach(collections.prefix(3)) { col in
-                        Text(col.name)
-                            .font(.caption2)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.secondary.opacity(0.12)))
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                ProgressView(value: progressFraction)
-                    .tint(.accentColor)
-                Text("\(Int((progressFraction * 100).rounded()))% read")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 165, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-    }
-}
+// MARK: - Import Queue & Collections Sheet
 
 private struct ImportQueueSectionView: View {
     @Bindable var libraryStore: LibraryStore
 
+    private var hasFailures: Bool {
+        libraryStore.importQueue.contains { if case .failed = $0.status { true } else { false } }
+    }
+
     var body: some View {
+        content
+            // Successful imports clear themselves a few seconds after the queue finishes; failures stay.
+            .task(id: libraryStore.isImporting) {
+                guard !libraryStore.isImporting, !hasFailures else { return }
+                try? await Task.sleep(for: .seconds(5))
+                if !libraryStore.isImporting, !hasFailures { libraryStore.clearFinishedQueueItems() }
+            }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Imports")
@@ -730,7 +903,7 @@ private struct ImportQueueSectionView: View {
     }
 }
 
-private struct PaperCollectionsSheet: View {
+struct PaperCollectionsSheet: View {
     let paper: Paper
     @Bindable var libraryStore: LibraryStore
     @Environment(\.dismiss) private var dismiss
