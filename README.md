@@ -25,6 +25,12 @@
 <img src="docs/images/screenshots/notes.png" width="19%" alt="Highlights and notes">
 </p>
 
+<p align="center">
+<img src="docs/images/screenshots/ipad-library.jpg" width="32%" alt="iPad library with the paper grid and a Continue card">
+<img src="docs/images/screenshots/ipad-reader.jpg" width="32%" alt="iPad split view with a paper open in the reader and the mini player">
+<img src="docs/images/screenshots/ipad-sepia.jpg" width="32%" alt="iPad reader in the Sepia theme beside the library">
+</p>
+
 ---
 
 ## What it's for
