@@ -702,28 +702,24 @@ struct ReaderView: View {
                         }
 
                         if hasOriginalPDF {
-                            let altSource: ImportSource = (paper.source == .arxivHTML) ? .pdfOnDevice : .arxivHTML
-                            let altLabel = (altSource == .arxivHTML)
-                                ? "Re-import via arXiv HTML"
-                                : "Re-import via On-Device PDF"
-                            Button(altLabel, systemImage: "arrow.triangle.2.circlepath") {
-                                Task {
-                                    await libraryStore.reimport(paper: paper, using: altSource)
-                                    if let updated = libraryStore.papers.first(where: { $0.id == paper.id }) {
-                                        let refreshed = ReaderLayout.analyze(paper: updated)
-                                        hierarchy = refreshed
-                                        collapsedHeadingIDs = Self.loadCollapsedHeadingIDs(for: updated.id, hierarchy: refreshed)
-                                        searchIndex = PaperSearchIndex(paper: updated)
-                                        annotationStore.loadAnnotations(for: updated)
-                                        await playback.load(
-                                            paper: updated,
-                                            libraryStore: libraryStore,
-                                            engineManager: engineManager
-                                        )
-                                    }
+                            // arXiv papers can switch between the HTML and PDF conversions;
+                            // anything else (books, other PDFs) can be converted again with the current parser.
+                            if paper.source == .arxivHTML || paper.arxivID != nil {
+                                let altSource: ImportSource = (paper.source == .arxivHTML) ? .pdfOnDevice : .arxivHTML
+                                Button(
+                                    altSource == .arxivHTML ? "Re-import via arXiv HTML" : "Re-import via On-Device PDF",
+                                    systemImage: "arrow.triangle.2.circlepath"
+                                ) {
+                                    Task { await reimportAndReload(using: altSource) }
                                 }
+                                .disabled(libraryStore.isImporting)
                             }
-                            .disabled(libraryStore.isImporting)
+                            if paper.source == .pdfOnDevice {
+                                Button("Convert PDF Again", systemImage: "arrow.clockwise.circle") {
+                                    Task { await reimportAndReload(using: .pdfOnDevice) }
+                                }
+                                .disabled(libraryStore.isImporting)
+                            }
                         }
 
                         Divider()
@@ -1148,6 +1144,22 @@ struct ReaderView: View {
             return
         }
         sentencePopoverTarget = SentencePopoverTarget(blockID: blockID, position: position, anchor: anchor)
+    }
+
+    private func reimportAndReload(using source: ImportSource) async {
+        await libraryStore.reimport(paper: paper, using: source)
+        if let updated = libraryStore.papers.first(where: { $0.id == paper.id }) {
+            let refreshed = ReaderLayout.analyze(paper: updated)
+            hierarchy = refreshed
+            collapsedHeadingIDs = Self.loadCollapsedHeadingIDs(for: updated.id, hierarchy: refreshed)
+            searchIndex = PaperSearchIndex(paper: updated)
+            annotationStore.loadAnnotations(for: updated)
+            await playback.load(
+                paper: updated,
+                libraryStore: libraryStore,
+                engineManager: engineManager
+            )
+        }
     }
 
     private func highlightSentenceAt(blockID: String, position: TextPosition, kind: AnnotationKind? = nil) {
