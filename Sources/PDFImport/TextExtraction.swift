@@ -485,26 +485,39 @@ enum TextExtractor {
 
                     let nsFont = attrs[.font] as? PlatformFont
                     let ptSize = nsFont?.pointSize ?? 10.0
-                    let matchedOp = matchTextOp(for: effectiveBounds, in: textOps)
-                    let fontName = matchedOp?.baseFont ?? (nsFont?.fontName ?? "Unknown")
+                    let subRanges = splitRunByTextOps(
+                        page: page,
+                        fullString: fullString,
+                        runRange: runRange,
+                        runBounds: effectiveBounds,
+                        ptSize: ptSize,
+                        cropOrigin: cropBox.origin,
+                        textOps: textOps
+                    )
 
-                    let isBold = FontClassifier.isBoldFont(fontName) || fontHasBoldTrait(nsFont)
-                    let isItalic = FontClassifier.isItalicFont(fontName) || fontHasItalicTrait(nsFont)
-                    let isMono = FontClassifier.isMonospaceFont(fontName)
-                    let isMath = FontClassifier.isMathFont(fontName)
+                    for (subRange, subBounds, matchedOp) in subRanges {
+                        let subText = fullString.substring(with: subRange)
+                        guard !subText.isEmpty else { continue }
+                        let fontName = matchedOp?.baseFont ?? (nsFont?.fontName ?? "Unknown")
 
-                    spans.append(ExtractedSpan(
-                        text: sub,
-                        bounds: effectiveBounds,
-                        fontSize: matchedOp?.fontSize ?? ptSize,
-                        fontName: fontName,
-                        isBold: isBold,
-                        isItalic: isItalic,
-                        isMonospace: isMono,
-                        isMathFont: isMath,
-                        isSuperscript: false,
-                        isSubscript: false
-                    ))
+                        let isBold = FontClassifier.isBoldFont(fontName) || fontHasBoldTrait(nsFont)
+                        let isItalic = FontClassifier.isItalicFont(fontName) || fontHasItalicTrait(nsFont)
+                        let isMono = FontClassifier.isMonospaceFont(fontName)
+                        let isMath = FontClassifier.isMathFont(fontName)
+
+                        spans.append(ExtractedSpan(
+                            text: subText,
+                            bounds: subBounds,
+                            fontSize: matchedOp?.fontSize ?? ptSize,
+                            fontName: fontName,
+                            isBold: isBold,
+                            isItalic: isItalic,
+                            isMonospace: isMono,
+                            isMathFont: isMath,
+                            isSuperscript: false,
+                            isSubscript: false
+                        ))
+                    }
                 }
 
                 guard !spans.isEmpty else { continue }
@@ -585,20 +598,110 @@ enum TextExtractor {
         return unionRect.isNull ? .zero : unionRect.offsetBy(dx: -cropOrigin.x, dy: -cropOrigin.y)
     }
 
+    private static func splitRunByTextOps(
+        page: PDFPage,
+        fullString: NSString,
+        runRange: NSRange,
+        runBounds: CGRect,
+        ptSize: CGFloat,
+        cropOrigin: CGPoint,
+        textOps: [ExtractedTextOp]
+    ) -> [(range: NSRange, bounds: CGRect, op: ExtractedTextOp?)] {
+        let initialOp = matchTextOp(for: runBounds, in: textOps)
+        guard runRange.length >= 4, runBounds.width > ptSize * 1.5 else {
+            return [(runRange, runBounds, initialOp)]
+        }
+
+        // Collect textOps on the same baseline inside this run
+        let opsInRun = textOps.filter { op in
+            abs(op.position.y - runBounds.minY) <= max(ptSize * 0.55, 5.0)
+                && abs(op.fontSize - ptSize) <= max(ptSize * 0.35, 2.5)
+                && op.position.x >= runBounds.minX - 6
+                && op.position.x <= runBounds.maxX + 2
+        }.sorted { $0.position.x < $1.position.x }
+
+        guard opsInRun.count >= 2 else {
+            return [(runRange, runBounds, initialOp)]
+        }
+
+        func styleSignature(_ op: ExtractedTextOp) -> (Bool, Bool, Bool, Bool) {
+            (
+                FontClassifier.isBoldFont(op.baseFont),
+                FontClassifier.isItalicFont(op.baseFont),
+                FontClassifier.isMonospaceFont(op.baseFont),
+                FontClassifier.isMathFont(op.baseFont)
+            )
+        }
+
+        // Keep only ops where the style changes significantly past runBounds.minX
+        var transitions: [(x: CGFloat, op: ExtractedTextOp)] = []
+        var curSig = styleSignature(opsInRun[0])
+        for op in opsInRun.dropFirst() {
+            let sig = styleSignature(op)
+            if sig != curSig && op.position.x > runBounds.minX + ptSize * 0.4 && op.position.x < runBounds.maxX - ptSize * 0.4 {
+                transitions.append((op.position.x, op))
+                curSig = sig
+            }
+        }
+
+        guard !transitions.isEmpty else {
+            return [(runRange, runBounds, initialOp)]
+        }
+
+        var result: [(range: NSRange, bounds: CGRect, op: ExtractedTextOp?)] = []
+        var curLoc = runRange.location
+        let endLoc = runRange.location + runRange.length
+        var curOp: ExtractedTextOp? = opsInRun[0]
+
+        for (splitX, nextOp) in transitions {
+            let remLen = endLoc - curLoc
+            guard remLen >= 2 else { break }
+
+            // Binary search for the smallest k in 1...remLen whose prefix selection maxX > splitX + 1.0
+            var lo = 1
+            var hi = remLen
+            var splitOffset = remLen
+            while lo <= hi {
+                let mid = (lo + hi) / 2
+                let b = selectionBounds(page: page, range: NSRange(location: curLoc, length: mid), cropOrigin: cropOrigin)
+                if b.maxX > splitX + 1.0 {
+                    splitOffset = mid - 1
+                    hi = mid - 1
+                } else {
+                    lo = mid + 1
+                }
+            }
+
+            // Include trailing whitespace of the previous span in the next span if split landed on the first non-space char
+            if splitOffset > 0 && splitOffset < remLen {
+                // Avoid splitting inside an escape or empty slice
+                let partRange = NSRange(location: curLoc, length: splitOffset)
+                let partBounds = selectionBounds(page: page, range: partRange, cropOrigin: cropOrigin)
+                result.append((partRange, partBounds.isEmpty ? runBounds : partBounds, curOp))
+                curLoc += splitOffset
+                curOp = nextOp
+            }
+        }
+
+        if curLoc < endLoc {
+            let tailRange = NSRange(location: curLoc, length: endLoc - curLoc)
+            let tailBounds = selectionBounds(page: page, range: tailRange, cropOrigin: cropOrigin)
+            result.append((tailRange, tailBounds.isEmpty ? runBounds : tailBounds, curOp))
+        }
+
+        return result.isEmpty ? [(runRange, runBounds, initialOp)] : result
+    }
+
     private static func matchTextOp(for bounds: CGRect, in textOps: [ExtractedTextOp]) -> ExtractedTextOp? {
         var best: ExtractedTextOp?
         var bestScore = CGFloat.greatestFiniteMagnitude
         for op in textOps {
             let dy = abs(op.position.y - bounds.minY)
             if dy > 10 { continue }
-            let dx: CGFloat
-            if op.position.x >= bounds.minX - 6 && op.position.x <= bounds.maxX + 6 {
-                dx = 0
-            } else {
-                dx = min(abs(op.position.x - bounds.minX), abs(op.position.x - bounds.maxX))
-            }
-            if dx > 25 { continue }
-            let score = dy * 4 + dx
+            guard op.position.x >= bounds.minX - 8 && op.position.x <= bounds.maxX + 6 else { continue }
+            // Prefer ops starting near bounds.minX (left origin of the run) rather than trailing subscripts at bounds.maxX
+            let dx = abs(op.position.x - bounds.minX)
+            let score = dy * 4 + dx * 1.5
             if score < bestScore {
                 bestScore = score
                 best = op

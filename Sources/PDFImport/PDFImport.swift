@@ -21,9 +21,9 @@ public struct PDFImporter: PaperImporter {
         let arxivID = stampArxivID
             ?? detectArxivID(in: document, pdfURL: pdfURL)
 
-        let fallbackTitle = (document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
-            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-            ?? pdfURL.deletingPathExtension().lastPathComponent
+        let metadataTitle = (document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let fallbackTitle = metadataTitle ?? pdfURL.deletingPathExtension().lastPathComponent
 
         // 3. Per-page structural detection (tables, figures, equations, footnotes) + column ordering
         var processedPages: [PageProcessedElements] = []
@@ -133,6 +133,7 @@ public struct PDFImporter: PaperImporter {
             footnotes: allFootnotes,
             bodyFontSize: bodyFontSize,
             arxivID: arxivID,
+            pdfMetadataTitle: metadataTitle,
             fallbackTitle: fallbackTitle
         )
     }

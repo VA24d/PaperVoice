@@ -151,9 +151,13 @@ enum ColumnOrdering {
                 let bandTop = fw.bounds.maxY
                 emitColumns(above: bandTop, below: prevBandBottom)
                 ordered.append(fw)
+                // Also emit any column elements sitting alongside this full-width band so nothing in (minY..<maxY) is dropped
+                emitColumns(above: fw.bounds.minY, below: min(prevBandBottom, bandTop))
                 prevBandBottom = min(prevBandBottom, fw.bounds.minY)
             }
             emitColumns(above: -CGFloat.greatestFiniteMagnitude, below: prevBandBottom)
+            // Safety flush for any remaining elements
+            emitColumns(above: -CGFloat.greatestFiniteMagnitude, below: CGFloat.greatestFiniteMagnitude)
 
             return ordered
         }

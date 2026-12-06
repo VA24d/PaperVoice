@@ -340,6 +340,7 @@ enum BlockBuilder {
         footnotes: [Footnote],
         bodyFontSize: CGFloat,
         arxivID: String?,
+        pdfMetadataTitle: String? = nil,
         fallbackTitle: String
     ) -> Paper {
         var title = fallbackTitle
@@ -358,11 +359,17 @@ enum BlockBuilder {
         var consumedPage0FrontLineIDs = Set<Int>()
         if let p0 = pages.first {
             let frontResult = extractFrontMatter(from: p0, bodyFontSize: bodyFontSize)
-            if let t = frontResult.title, !t.isEmpty { title = t }
+            if let t = frontResult.title, !t.isEmpty {
+                title = resolveTitleCasing(extracted: t, metadataTitle: pdfMetadataTitle)
+            }
             authors = frontResult.authors
             consumedPage0FrontLineIDs = frontResult.consumedLineIDs
             for blockKind in frontResult.frontBlocks {
-                appendBlock(blockKind, role: .front, pageIndex: 0)
+                if case .heading(let lvl, let num, _) = blockKind, lvl == 1, num == nil {
+                    appendBlock(.heading(level: lvl, number: num, text: title), role: .front, pageIndex: 0)
+                } else {
+                    appendBlock(blockKind, role: .front, pageIndex: 0)
+                }
             }
         }
 
@@ -379,12 +386,19 @@ enum BlockBuilder {
                         appendBlock(ref, role: .references, pageIndex: page.pageIndex)
                     }
                 } else {
+                    let prevWasOrderedList: Bool = {
+                        if let last = blocks.last, last.role == currentRole, case .list(true, _) = last.kind {
+                            return true
+                        }
+                        return false
+                    }()
                     let built = buildProseBlocks(
                         lines: pendingLines,
                         colMetrics: colMetrics,
                         bodyFontSize: bodyFontSize,
                         footnoteMarks: page.footnoteMarks,
-                        currentRole: currentRole
+                        currentRole: currentRole,
+                        allowSingleOrderedContinuation: prevWasOrderedList
                     )
                     for b in built {
                         appendBlock(b, role: currentRole, pageIndex: page.pageIndex)
@@ -426,7 +440,32 @@ enum BlockBuilder {
                         continue
                     }
 
-                    // Check if this line is a heading (and whether it transitions BlockRole)
+                    // Check for bold/small-caps run-in paragraph heading ("Preference Dataset. Existing VD...")
+                    if let runIn = parseRunInHeading(line: line, bodyFontSize: bodyFontSize, currentRole: currentRole) {
+                        flushPendingLines()
+                        if page.pageIndex == 0 && currentRole == .front {
+                            currentRole = .abstract
+                        }
+                        currentRole = nextRole(forHeading: runIn.headingText, number: nil, currentRole: currentRole)
+                        appendBlock(.heading(level: 3, number: nil, text: runIn.headingText), role: currentRole, pageIndex: page.pageIndex)
+                        pendingLines.append(runIn.remainderLine)
+                        continue
+                    }
+
+                    // Flush if paragraph break from previous line in pendingLines
+                    let isParaStart = pendingLines.isEmpty || shouldBreakParagraph(
+                        prev: pendingLines.last!,
+                        next: line,
+                        colMetrics: colMetrics,
+                        bodyFontSize: bodyFontSize,
+                        role: currentRole,
+                        inList: pendingLines.first.map { isBulletOrOrderedStart($0.text.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? false
+                    )
+                    if isParaStart {
+                        flushPendingLines()
+                    }
+
+                    // Check if this line is a standalone heading (and whether it transitions BlockRole)
                     if let heading = parseHeading(line: line, bodyFontSize: bodyFontSize, currentRole: currentRole) {
                         flushPendingLines()
                         currentRole = nextRole(forHeading: heading.text, number: heading.number, currentRole: currentRole)
@@ -442,11 +481,6 @@ enum BlockBuilder {
                         }
                     }
 
-                    // Flush if paragraph break from previous line in pendingLines
-                    if let prev = pendingLines.last,
-                       shouldBreakParagraph(prev: prev, next: line, colMetrics: colMetrics, bodyFontSize: bodyFontSize, role: currentRole) {
-                        flushPendingLines()
-                    }
                     pendingLines.append(line)
                 }
             }
@@ -454,8 +488,11 @@ enum BlockBuilder {
             flushPendingLines()
         }
 
-        // 3. Resolve crossRef targetBlockIDs
+        // 3. Coalesce adjacent list blocks of the same kind, and resolve crossRef targetBlockIDs
+        blocks = mergeContinuationParagraphs(blocks: blocks)
+        blocks = coalesceAdjacentLists(blocks: blocks)
         blocks = resolveCrossReferences(blocks: blocks)
+        blocks = restoreSmallCapsNames(blocks: blocks, title: title)
 
         return Paper(
             title: title,
@@ -575,6 +612,93 @@ enum BlockBuilder {
 
     // MARK: - Headings & Roles
 
+    private static func resolveTitleCasing(extracted: String, metadataTitle: String?) -> String {
+        guard let meta = metadataTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !meta.isEmpty else {
+            return extracted
+        }
+        let normExt = extracted.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let normMeta = meta.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if normExt.lowercased() == normMeta.lowercased() {
+            return normMeta
+        }
+        return extracted
+    }
+
+    private struct RunInHeadingMatch {
+        var headingText: String
+        var remainderLine: ExtractedLine
+    }
+
+    private static func parseRunInHeading(
+        line: ExtractedLine,
+        bodyFontSize: CGFloat,
+        currentRole: BlockRole
+    ) -> RunInHeadingMatch? {
+        guard currentRole != .references else { return nil }
+        let fullTrim = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fullTrim.isEmpty else { return nil }
+        guard !isBulletOrOrderedStart(fullTrim) else { return nil }
+        guard fullTrim.range(of: #"^(?:Figure|Fig\.|Table)\s+"#, options: .regularExpression) == nil else { return nil }
+        guard !fullTrim.contains("://") else { return nil }
+
+        // Collect leading bold spans (allowing whitespace between bold spans, e.g. "R2V" + "UL " + "vs. ...")
+        var boldEndIdx = 0
+        var sawBold = false
+        for (idx, span) in line.spans.enumerated() {
+            let trimmed = span.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                if sawBold { boldEndIdx = idx + 1 }
+                continue
+            }
+            if span.isBold && span.fontSize >= bodyFontSize * 0.75 {
+                sawBold = true
+                boldEndIdx = idx + 1
+            } else {
+                break
+            }
+        }
+
+        guard sawBold, boldEndIdx < line.spans.count else { return nil }
+
+        // Must have non-whitespace non-bold body text remaining on the same line
+        let remainingSpansRaw = Array(line.spans[boldEndIdx...])
+        let remainingNonWS = remainingSpansRaw.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !remainingNonWS.isEmpty else { return nil }
+
+        let boldPrefix = line.spans[..<boldEndIdx].map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard boldPrefix.hasSuffix(".") else { return nil }
+
+        let headingText = String(boldPrefix.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard headingText.count >= 2, headingText.count <= 100 else { return nil }
+        let words = headingText.split(separator: " ")
+        guard words.count >= 1, words.count <= 12 else { return nil }
+        let lowerHeading = headingText.lowercased()
+        let abbrevEndings = ["et al", "e.g", "i.e", "fig", "eq", "sec", "vol", "no", "pp"]
+        if abbrevEndings.contains(where: { lowerHeading.hasSuffix($0) }) { return nil }
+
+        // Build remainder line without the bold prefix
+        var remainderSpans: [ExtractedSpan] = []
+        var trimmingLeadingWS = true
+        for var s in remainingSpansRaw {
+            if trimmingLeadingWS {
+                let dropped = String(s.text.drop(while: { $0 == " " || $0 == "\t" }))
+                if dropped.isEmpty { continue }
+                s.text = dropped
+                trimmingLeadingWS = false
+            }
+            remainderSpans.append(s)
+        }
+        guard !remainderSpans.isEmpty else { return nil }
+
+        var remLine = line
+        remLine.spans = remainderSpans
+        remLine.text = remainderSpans.map(\.text).joined()
+        remLine.isBold = false
+        return RunInHeadingMatch(headingText: headingText, remainderLine: remLine)
+    }
+
     private struct HeadingMatch {
         var level: Int
         var number: String?
@@ -584,6 +708,7 @@ enum BlockBuilder {
     private static func parseHeading(line: ExtractedLine, bodyFontSize: CGFloat, currentRole: BlockRole) -> HeadingMatch? {
         let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, t.count <= 140 else { return nil }
+        guard !isBulletOrOrderedStart(t) else { return nil }
         // Headings don't usually end in sentence punctuation
         if t.hasSuffix(".") && !t.lowercased().hasPrefix("appendix") { return nil }
 
@@ -708,7 +833,8 @@ enum BlockBuilder {
         next: ExtractedLine,
         colMetrics: ColumnMetrics,
         bodyFontSize: CGFloat,
-        role: BlockRole
+        role: BlockRole,
+        inList: Bool = false
     ) -> Bool {
         // Crossed column or large vertical jump -> new paragraph
         if let g = colMetrics.gutterX {
@@ -721,9 +847,22 @@ enum BlockBuilder {
             return true
         }
 
-        // List item start always breaks
+        let prevTrim = prev.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevEndsSentence = prevTrim.last.map { ".?!:\")”".contains($0) } ?? false
+
+        // List item start breaks only when starting a list after a sentence/colon or continuing a list with a gap,
+        // NOT when an inline "(1) ... (2) ..." appears mid-sentence.
         let nextTrim = next.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isBulletOrOrderedStart(nextTrim) { return true }
+        if isBulletOrOrderedStart(nextTrim) {
+            let nextIsBullet = isBulletStart(nextTrim)
+            if nextIsBullet {
+                return !inList
+            }
+            let hasInlineSecond = nextTrim.range(of: #"\s+\(2\)\s+"#, options: .regularExpression) != nil
+            if !hasInlineSecond && (prevEndsSentence || inList) {
+                return false
+            }
+        }
 
         // Monospace transition breaks
         let prevMono = prev.spans.allSatisfy { $0.isMonospace || $0.text.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -731,8 +870,6 @@ enum BlockBuilder {
         if prevMono != nextMono { return true }
 
         let (colLeft, colRight) = columnEdges(for: next, metrics: colMetrics)
-        let prevTrim = prev.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prevEndsSentence = prevTrim.last.map { ".?!:\")”".contains($0) } ?? false
 
         if role == .references {
             // In references: numbered [N] start or unindented start after indented/short prev line starts new ref
@@ -740,6 +877,11 @@ enum BlockBuilder {
             if next.minX <= colLeft + 4 && (prev.minX > colLeft + 6 || prev.maxX < colRight - 22) && prevEndsSentence {
                 return true
             }
+            return false
+        }
+
+        // Inside a hanging-indent list item, continuation lines share prev's indent and must NOT trigger a paragraph break
+        if inList && abs(next.minX - prev.minX) <= 3.5 && prev.minX > colLeft + 4 {
             return false
         }
 
@@ -760,7 +902,8 @@ enum BlockBuilder {
         colMetrics: ColumnMetrics,
         bodyFontSize: CGFloat,
         footnoteMarks: [String: String],
-        currentRole: BlockRole
+        currentRole: BlockRole,
+        allowSingleOrderedContinuation: Bool = false
     ) -> [BlockKind] {
         // Check for pure monospace code block
         let monoLineCount = lines.filter { l in
@@ -773,20 +916,25 @@ enum BlockBuilder {
         }
 
         // Check for list items
-        let listLines = lines.filter { isBulletOrOrderedStart($0.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        if !listLines.isEmpty && isBulletOrOrderedStart(lines[0].text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            let firstTrim = lines[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstTrim = lines[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isBulletOrOrderedStart(firstTrim) {
             let ordered = firstTrim.range(of: #"^(?:\d+[.)]|\(\d+\)|[a-z]\))"#, options: .regularExpression) != nil
-            var items: [[ExtractedLine]] = []
-            for line in lines {
-                let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if isBulletOrOrderedStart(t) {
-                    items.append([stripListMarker(line)])
-                } else if !items.isEmpty {
-                    items[items.count - 1].append(line)
+            let hasInlineSecond = firstTrim.range(of: #"\s+\(2\)\s+"#, options: .regularExpression) != nil
+            if !(ordered && hasInlineSecond) {
+                var items: [[ExtractedLine]] = []
+                for line in lines {
+                    let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isBulletOrOrderedStart(t) {
+                        items.append([stripListMarker(line)])
+                    } else if !items.isEmpty {
+                        items[items.count - 1].append(line)
+                    }
+                }
+                // Keep single-item ordered paragraphs unless clearly a multi-item list (or continuation of an ordered list)
+                if !ordered || items.count >= 2 || allowSingleOrderedContinuation || firstTrim.range(of: #"^(?:1\.|\(1\))\s+"#, options: .regularExpression) != nil {
+                    return [.list(ordered: ordered, items: items.map { InlineBuilder.buildInlines(from: $0, footnoteMarks: footnoteMarks) })]
                 }
             }
-            return [.list(ordered: ordered, items: items.map { InlineBuilder.buildInlines(from: $0, footnoteMarks: footnoteMarks) })]
         }
 
         let inlines = InlineBuilder.buildInlines(from: lines, footnoteMarks: footnoteMarks)
@@ -841,8 +989,127 @@ enum BlockBuilder {
         }
     }
 
+    private static func isBulletStart(_ t: String) -> Bool {
+        t.range(of: #"^(?:[•◦▪‣]|–\s+|-\s+)"#, options: .regularExpression) != nil
+    }
+
     private static func isBulletOrOrderedStart(_ t: String) -> Bool {
         t.range(of: #"^(?:[•◦▪‣]|–\s+|-\s+|\d{1,2}\.\s+|\(\d{1,2}\)\s+)"#, options: .regularExpression) != nil
+    }
+
+    /// Rejoins a paragraph that a column or page break cut mid-sentence (often with a footnote,
+    /// figure or table in between): the earlier part ends without terminal punctuation and the
+    /// later part starts lowercase. Floats stay after the rejoined paragraph; never merges across
+    /// equations, headings or lists, where "where ..." legitimately starts a new block.
+    static func mergeContinuationParagraphs(blocks: [Block]) -> [Block] {
+        var out: [Block] = []
+        var openParagraph: Int?
+        for block in blocks {
+            switch block.kind {
+            case .paragraph(let inlines):
+                if let pi = openParagraph, out[pi].role == block.role,
+                   case .paragraph(let prevInlines) = out[pi].kind,
+                   isContinuation(previous: prevInlines.displayText, next: inlines.displayText) {
+                    out[pi].kind = .paragraph(joinParagraphInlines(prevInlines, inlines))
+                    continue
+                }
+                out.append(block)
+                openParagraph = out.count - 1
+            case .figure, .table:
+                out.append(block)
+            default:
+                out.append(block)
+                openParagraph = nil
+            }
+        }
+        return out
+    }
+
+    static func isContinuation(previous: String, next: String) -> Bool {
+        let prev = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nxt = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = prev.last, let first = nxt.first else { return false }
+        if ".!?:".contains(last) { return false }
+        return first.isLetter && first.isLowercase
+    }
+
+    private static func joinParagraphInlines(_ prev: [Inline], _ next: [Inline]) -> [Inline] {
+        guard let tail = prev.last, let head = next.first else { return prev + next }
+        if case .text(let a, let style) = tail, case .text(let b, let headStyle) = head, style == headStyle {
+            return prev.dropLast() + [.text(Dehyphenator.join(previous: a, next: b), style: style)] + next.dropFirst()
+        }
+        return prev + [.text(" ", style: [])] + next
+    }
+
+    /// LaTeX \textsc{R2Vul} reaches the PDF text layer as "R2VUL". When the title carries the
+    /// mixed-case spelling of a name (title casing comes from PDF metadata), use it everywhere so
+    /// the reader shows "R2Vul" and speech says "R 2 Vul" instead of spelling out letters.
+    static func restoreSmallCapsNames(blocks: [Block], title: String) -> [Block] {
+        var names: [String: String] = [:]
+        for token in title.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
+            let word = String(token)
+            guard word.count >= 3, word.contains(where: \.isUppercase), word.contains(where: \.isLowercase) else { continue }
+            names[word.uppercased()] = word
+        }
+        guard !names.isEmpty else { return blocks }
+        let regexes: [(NSRegularExpression, String)] = names.compactMap { caps, mixed in
+            guard let re = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9])" + NSRegularExpression.escapedPattern(for: caps) + "(?![A-Za-z])") else { return nil }
+            return (re, NSRegularExpression.escapedTemplate(for: mixed))
+        }
+        func fix(_ s: String) -> String {
+            var out = s
+            for (re, template) in regexes {
+                out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: template)
+            }
+            return out
+        }
+        func fix(_ inlines: [Inline]) -> [Inline] {
+            inlines.map { inline in
+                if case .text(let t, let style) = inline { return .text(fix(t), style: style) }
+                return inline
+            }
+        }
+        return blocks.map { block in
+            var b = block
+            switch block.kind {
+            case .heading(let level, let number, let text):
+                b.kind = .heading(level: level, number: number, text: fix(text))
+            case .paragraph(let inlines):
+                b.kind = .paragraph(fix(inlines))
+            case .list(let ordered, let items):
+                b.kind = .list(ordered: ordered, items: items.map(fix))
+            case .figure(var figure):
+                figure.caption = fix(figure.caption)
+                b.kind = .figure(figure)
+            case .table(var table):
+                table.caption = fix(table.caption)
+                table.rows = table.rows.map { row in row.map { cell in var c = cell; c.content = fix(c.content); return c } }
+                b.kind = .table(table)
+            default:
+                break
+            }
+            return b
+        }
+    }
+
+    private static func coalesceAdjacentLists(blocks: [Block]) -> [Block] {
+        var merged: [Block] = []
+        for block in blocks {
+            if case .list(let ord, let items) = block.kind,
+               let last = merged.last,
+               last.role == block.role,
+               case .list(let prevOrd, let prevItems) = last.kind,
+               prevOrd == ord {
+                merged[merged.count - 1].kind = .list(ordered: ord, items: prevItems + items)
+            } else {
+                merged.append(block)
+            }
+        }
+        return merged.enumerated().map { idx, b in
+            var copy = b
+            copy.id = "b\(idx)"
+            return copy
+        }
     }
 
     private static func stripListMarker(_ line: ExtractedLine) -> ExtractedLine {

@@ -227,6 +227,107 @@ struct PDFImportUnitTests {
             Issue.record("Expected paragraph block at index 1")
         }
     }
+
+    @Test("BlockBuilder splits bold run-in headings and keeps ordered list paragraphs numbered together")
+    func runInHeadingAndOrderedList() {
+        let pageBounds = CGRect(x: 0, y: 0, width: 612, height: 792)
+
+        let runInSpans = [
+            ExtractedSpan(text: "Preference Dataset. ", bounds: CGRect(x: 54, y: 650, width: 85, height: 10),
+                          fontSize: 10, fontName: "NimbusRomNo9L-Medi", isBold: true, isItalic: false,
+                          isMonospace: false, isMathFont: false, isSuperscript: false, isSubscript: false),
+            ExtractedSpan(text: "Existing corpora are limited.", bounds: CGRect(x: 139, y: 650, width: 130, height: 10),
+                          fontSize: 10, fontName: "NimbusRomNo9L-Regu", isBold: false, isItalic: false,
+                          isMonospace: false, isMathFont: false, isSuperscript: false, isSubscript: false),
+        ]
+        let runInLine = ExtractedLine(
+            id: 0, pageIndex: 0, text: runInSpans.map(\.text).joined(), spans: runInSpans,
+            bounds: CGRect(x: 54, y: 650, width: 215, height: 10), fontSize: 10,
+            fontName: "NimbusRomNo9L-Regu", isBold: false, isRotated: false, insideGraphic: false
+        )
+        let l1 = makeLine(id: 1, text: "1. Label noise. First item details.", bounds: CGRect(x: 54, y: 620, width: 220, height: 10))
+        let l2 = makeLine(id: 2, text: "2. Label quality. Second item details.", bounds: CGRect(x: 54, y: 604, width: 220, height: 10))
+        let l3 = makeLine(id: 3, text: "3. Balanced splits. Third item details.", bounds: CGRect(x: 54, y: 588, width: 220, height: 10))
+
+        let page = PageProcessedElements(
+            pageIndex: 0,
+            pageBounds: pageBounds,
+            layout: .singleColumn,
+            orderedElements: [runInLine, l1, l2, l3].map { PageElement(bounds: $0.bounds, kind: .line($0)) },
+            footnoteMarks: [:]
+        )
+        let paper = BlockBuilder.buildPaper(
+            pages: [page], footnotes: [], bodyFontSize: 10, arxivID: nil,
+            pdfMetadataTitle: "R2Vul: Test", fallbackTitle: "Test"
+        )
+        #expect(paper.blocks.count == 3)
+        if case .heading(_, _, let text) = paper.blocks[0].kind {
+            #expect(text == "Preference Dataset")
+        } else {
+            Issue.record("Expected run-in heading at index 0")
+        }
+        if case .paragraph(let inlines) = paper.blocks[1].kind {
+            #expect(inlines.displayText == "Existing corpora are limited.")
+        } else {
+            Issue.record("Expected paragraph remainder at index 1")
+        }
+        if case .list(let ordered, let items) = paper.blocks[2].kind {
+            #expect(ordered == true)
+            #expect(items.count == 3)
+            #expect(items[0].displayText.hasPrefix("Label noise."))
+            #expect(items[1].displayText.hasPrefix("Label quality."))
+            #expect(items[2].displayText.hasPrefix("Balanced splits."))
+        } else {
+            Issue.record("Expected 3-item ordered list at index 2")
+        }
+    }
+}
+
+@Suite("PDFImport Post-pass Tests")
+struct PDFImportPostPassTests {
+    private func para(_ id: String, _ text: String) -> Block {
+        Block(id: id, kind: .paragraph([.text(text, style: [])]), role: .body, pageIndex: 0)
+    }
+
+    @Test("Paragraph cut by a column break and a float is rejoined; equations stay separate")
+    func continuationMerge() {
+        let figure = Block(id: "f", kind: .figure(Figure(label: "Figure 1", caption: [.text("Overview.", style: [])])), role: .body, pageIndex: 0)
+        let eq = Block(id: "e", kind: .equation(Equation(latex: nil, number: "(1)", rawText: "a = b")), role: .body, pageIndex: 0)
+        let blocks = [
+            para("p0", "detection accuracy remains low (Ding"),
+            figure,
+            para("p1", "et al. 2024). We fine-tune stu-"),
+            para("p2", "dents at 0.5B."),
+            para("p3", "The loss is"),
+            eq,
+            para("p4", "where n is the batch size."),
+        ]
+        let merged = BlockBuilder.mergeContinuationParagraphs(blocks: blocks)
+        let texts = merged.compactMap { b -> String? in
+            if case .paragraph(let inl) = b.kind { return inl.displayText }
+            return nil
+        }
+        #expect(texts == [
+            "detection accuracy remains low (Ding et al. 2024). We fine-tune students at 0.5B.",
+            "The loss is",
+            "where n is the batch size.",
+        ])
+        #expect(merged.count == 5)
+        if case .figure = merged[1].kind {} else { Issue.record("figure should follow the rejoined paragraph") }
+    }
+
+    @Test("Small-caps names in body text take the title's mixed-case spelling")
+    func smallCapsNames() {
+        let blocks = [
+            para("p0", "We propose R2VUL, which beats R2VUL1 baselines; R2VULX stays."),
+            Block(id: "h", kind: .heading(level: 2, number: "3", text: "R2VUL: Distillation"), role: .body, pageIndex: 0),
+        ]
+        let fixed = BlockBuilder.restoreSmallCapsNames(blocks: blocks, title: "R2Vul: Learning to Reason")
+        if case .paragraph(let inl) = fixed[0].kind {
+            #expect(inl.displayText == "We propose R2Vul, which beats R2Vul1 baselines; R2VULX stays.")
+        } else { Issue.record("paragraph expected") }
+        if case .heading(_, _, let text) = fixed[1].kind { #expect(text == "R2Vul: Distillation") }
+    }
 }
 
 @Suite("PDFImport Sample Paper Golden Tests")
@@ -245,6 +346,7 @@ struct PDFImportGoldenTests {
 
         #expect(paper.source == .pdfOnDevice)
         #expect(paper.arxivID == "2504.04699")
+        #expect(paper.title.hasPrefix("R2Vul:"))
         #expect(paper.title.contains("Reasoning"))
         #expect(paper.authors.count >= 10)
         #expect(paper.authors.contains("Martin Weyssow"))
@@ -288,7 +390,19 @@ struct PDFImportGoldenTests {
         }
         #expect(hasHeading32)
 
-        // Equations (1), (2), (3) on pageIndex 2 with existing PNG images
+        // Equations (1), (2), (3) on pageIndex 2 with existing PNG images, no false citation equation "(4)"
+        let allEquations = paper.blocks.compactMap { block -> Equation? in
+            if case .equation(let eq) = block.kind { return eq }
+            return nil
+        }
+        for eq in allEquations {
+            if let raw = eq.rawText {
+                #expect(!raw.contains("et al."), "False/corrupted equation rawText: \(raw)")
+                #expect(!raw.lowercased().hasPrefix("where"), "Equation swallowed 'where': \(raw)")
+            }
+            #expect(eq.number != "(4)", "Citation/list paragraph misclassified as Equation 4")
+        }
+
         let page2Eqs = paper.blocks.compactMap { block -> Equation? in
             guard block.pageIndex == 2, case .equation(let eq) = block.kind else { return nil }
             return eq
@@ -303,16 +417,69 @@ struct PDFImportGoldenTests {
             } else {
                 Issue.record("Expected cropped imagePath for equation \(eq.number ?? "")")
             }
+            if eq.number == "(1)" {
+                #expect(eq.rawText?.contains("LORPO") == true)
+            } else if eq.number == "(2)" || eq.number == "(3)" {
+                // Multi-line stacked equations leave rawText nil and rely on the cropped image
+                #expect(eq.rawText == nil)
+            }
         }
 
-        // Table 1 present with cells & caption
-        let table1 = paper.blocks.compactMap { block -> Table? in
-            guard case .table(let t) = block.kind else { return nil }
-            return t.caption.displayText.hasPrefix("Table 1") ? t : nil
-        }.first
+        // At least 10 tables detected across the paper (main + appendix)
+        let allTables = paper.blocks.compactMap { block -> Table? in
+            if case .table(let t) = block.kind { return t }
+            return nil
+        }
+        #expect(allTables.count >= 10)
+
+        // Table 1 present with clean PDF cell grid (>= 20 body rows, no merged header text, no OCR typos)
+        let table1 = allTables.first { $0.caption.displayText.hasPrefix("Table 1") }
         #expect(table1 != nil)
-        #expect((table1?.rows.count ?? 0) >= 10)
-        #expect((table1?.headerRowCount ?? 0) >= 1)
+        if let t1 = table1 {
+            #expect(t1.headerRowCount == 1)
+            let bodyRows = Array(t1.rows.dropFirst(t1.headerRowCount))
+            #expect(bodyRows.count >= 20)
+            for row in bodyRows {
+                for cell in row {
+                    #expect(!cell.content.displayText.contains("Model"), "Header text leaked into body cell: \(cell.content.displayText)")
+                }
+            }
+            let qwen05Row = bodyRows.first { $0.first?.content.displayText.hasPrefix("Qwen2.5-0.5B") == true && $0.contains { $0.content.displayText == "82.80" } }
+            #expect(qwen05Row != nil)
+            #expect(bodyRows.contains { $0.first?.content.displayText == "Fortify" })
+            #expect(bodyRows.contains { $0.first?.content.displayText == "GPT-4o" })
+            #expect(bodyRows.contains { $0.count == 1 && $0[0].colSpan > 1 && $0[0].content.displayText == "SAST" })
+            #expect(bodyRows.contains { $0.count == 1 && $0[0].colSpan > 1 && $0[0].content.displayText == "LLM baselines" })
+        }
+
+        // Run-in headings split cleanly from paragraph body
+        let headingTexts = paper.blocks.compactMap { block -> String? in
+            if case .heading(_, _, let text) = block.kind { return text }
+            return nil
+        }
+        #expect(headingTexts.contains("Preference Dataset"))
+        #expect(headingTexts.contains("External Test Set"))
+        #expect(headingTexts.contains("Teacher and Student LLMs"))
+        #expect(headingTexts.contains("Model Calibration"))
+        #expect(headingTexts.contains { $0.lowercased() == "r2vul vs. sast and llm baselines" })
+
+        let prefPara = paper.blocks.compactMap { block -> String? in
+            if case .paragraph(let inlines) = block.kind { return inlines.displayText }
+            return nil
+        }.first { $0.hasPrefix("Existing VD corpora") }
+        #expect(prefPara != nil)
+
+        // Numbered list on pageIndex 3 keeps all 3 items in one ordered list
+        let page3Lists = paper.blocks.compactMap { block -> [String]? in
+            guard block.pageIndex == 3, case .list(true, let items) = block.kind else { return nil }
+            return items.map(\.displayText)
+        }
+        #expect(page3Lists.contains { items in
+            items.count == 3
+                && items[0].hasPrefix("Label noise.")
+                && items[1].hasPrefix("Label quality.")
+                && items[2].hasPrefix("Balanced and imbalanced splits.")
+        })
 
         // Figure 1 present with cropped image
         let fig1 = paper.blocks.compactMap { block -> Figure? in
@@ -365,6 +532,16 @@ struct PDFImportGoldenTests {
             #expect(!paper.title.isEmpty, "Empty title for \(pdfURL.lastPathComponent)")
             #expect(!paper.blocks.isEmpty, "Empty blocks for \(pdfURL.lastPathComponent)")
             #expect(paper.arxivID != nil, "Missing arxivID for \(pdfURL.lastPathComponent)")
+
+            let tableCount = paper.blocks.filter {
+                if case .table = $0.kind { return true }
+                return false
+            }.count
+            if pdfURL.lastPathComponent.hasPrefix("05_Desc2Fix") {
+                #expect(tableCount >= 15, "Expected >= 15 tables in Desc2Fix, got \(tableCount)")
+            } else if pdfURL.lastPathComponent.hasPrefix("09_VulTrial") {
+                #expect(tableCount >= 6, "Expected >= 6 tables in VulTrial, got \(tableCount)")
+            }
 
             for block in paper.blocks {
                 let text = blockText(block)
