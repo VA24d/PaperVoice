@@ -14,11 +14,57 @@ public struct Paper: Codable, Sendable, Identifiable, Hashable {
     /// Cover image relative to the paper folder (an EPUB's own cover, or one the app rendered).
     /// nil until one exists; older paper.json files decode without it.
     public var coverImagePath: String?
+    /// User's choice of shelf; wins over the automatic classification. Older paper.json decodes nil.
+    public var shelfOverride: Shelf?
 
     public init(id: UUID = UUID(), title: String, authors: [String] = [], arxivID: String? = nil,
                 source: ImportSource, blocks: [Block] = [], footnotes: [Footnote] = [], importedAt: Date = .now) {
         self.id = id; self.title = title; self.authors = authors; self.arxivID = arxivID
         self.source = source; self.blocks = blocks; self.footnotes = footnotes; self.importedAt = importedAt
+    }
+}
+
+/// Library shelf a document is shown on.
+public enum Shelf: String, Codable, Sendable, Hashable, CaseIterable {
+    case paper
+    case book
+}
+
+extension Paper {
+    /// Rough word count from the text blocks (about 5.7 characters per word, spaces included).
+    /// Cheap enough for list rendering: it only walks paragraphs, lists and headings.
+    public var approximateWordCount: Int {
+        var chars = 0
+        for block in blocks {
+            switch block.kind {
+            case .paragraph(let inlines):
+                for inline in inlines { chars += inline.displayText.utf8.count }
+            case .list(_, let items):
+                for item in items { for inline in item { chars += inline.displayText.utf8.count } }
+            case .heading(_, _, let text):
+                chars += text.utf8.count
+            default:
+                break
+            }
+        }
+        return chars * 10 / 57
+    }
+
+    /// Where the library files this document. The override wins; EPUBs are books, arXiv HTML is a paper,
+    /// and a PDF is a book when it has no abstract and is long (over ~25k words), or is very long (over ~60k words).
+    public var shelf: Shelf {
+        if let shelfOverride { return shelfOverride }
+        switch source {
+        case .epub: return .book
+        case .arxivHTML: return .paper
+        case .pdfOnDevice:
+            // Cheap early exit: a short paper never reaches the word thresholds.
+            if blocks.count < 250 { return .paper }
+            let words = approximateWordCount
+            if words > 60_000 { return .book }
+            let hasAbstract = blocks.contains { $0.role == .abstract }
+            return (!hasAbstract && words > 25_000) ? .book : .paper
+        }
     }
 }
 

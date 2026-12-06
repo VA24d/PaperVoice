@@ -157,9 +157,9 @@ struct LibrarySidebarView: View {
         case .all:
             libraryStore.papers.count
         case .papers:
-            libraryStore.papers.filter { $0.source != .epub }.count
+            libraryStore.papers.filter { $0.shelf == .paper }.count
         case .books:
-            libraryStore.papers.filter { $0.source == .epub }.count
+            libraryStore.papers.filter { $0.shelf == .book }.count
         case .finished:
             libraryStore.papers.filter { libraryStore.progressFraction(for: $0) >= 0.98 }.count
         case .collection(let id):

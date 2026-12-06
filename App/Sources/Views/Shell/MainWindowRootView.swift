@@ -17,9 +17,11 @@ struct MainWindowRootView: View {
     @State private var sidebarSelection: SidebarDestination? = .all
     @State private var selectedPaperID: UUID?
     @State private var autoPlayPaperID: UUID?
+    @State private var initialJumpBlockID: String?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .content
 
+    @State private var compactTab: CompactTab = MainWindowRootView.initialCompactTab()
     @State private var showingSettings = false
     @State private var showingNewCollectionAlert = false
     @State private var newCollectionName = ""
@@ -152,34 +154,91 @@ struct MainWindowRootView: View {
 
     // MARK: - iPhone / Compact Layout
 
+    private enum CompactTab: String, Hashable {
+        case papers, books, notes
+    }
+
+    private static func initialCompactTab() -> CompactTab {
+        #if DEBUG && targetEnvironment(simulator)
+        if let raw = UserDefaults.standard.string(forKey: "openTab"), let tab = CompactTab(rawValue: raw) {
+            return tab
+        }
+        #endif
+        return .papers
+    }
+
+    private func compactLibrary(shelf: Shelf) -> some View {
+        LibraryView(
+            libraryStore: libraryStore,
+            engineManager: engineManager,
+            playback: playback,
+            syncService: syncService,
+            navigationPath: $navigationPath,
+            compactShelf: shelf,
+            externalImportTrigger: $externalImportTrigger,
+            externalSearchTrigger: $externalSearchTrigger,
+            externalDismissSheetTrigger: $externalDismissSheetTrigger,
+            hasActiveSheet: $hasActiveLibrarySheet
+        )
+    }
+
+    /// Only the visible tab owns the shared path, so a paper opened from any tab pushes exactly one reader.
+    private func compactPath(for tab: CompactTab) -> Binding<[PaperNavigationTarget]> {
+        Binding(
+            get: { compactTab == tab ? navigationPath : [] },
+            set: { if compactTab == tab { navigationPath = $0 } }
+        )
+    }
+
+    @ViewBuilder
+    private func compactStack<Content: View>(_ tab: CompactTab, @ViewBuilder content: () -> Content) -> some View {
+        NavigationStack(path: compactPath(for: tab)) {
+            content()
+                .navigationDestination(for: PaperNavigationTarget.self) { target in
+                    if let paper = libraryStore.papers.first(where: { $0.id == target.paperID }) {
+                        ReaderView(
+                            paper: paper,
+                            autoStartPlayback: target.autoPlay,
+                            initialJumpBlockID: target.initialBlockID,
+                            libraryStore: libraryStore,
+                            engineManager: engineManager,
+                            playback: playback
+                        )
+                        .id(paper.id)
+                        .toolbarVisibility(.hidden, for: .tabBar)
+                    } else {
+                        ContentUnavailableView(
+                            "Paper Unavailable",
+                            systemImage: "doc.questionmark",
+                            description: Text("This paper may have been deleted.")
+                        )
+                    }
+                }
+        }
+    }
+
+    /// iPhone: Papers, Books and Notes tabs, each with its own stack and title bar.
     private var compactStackShell: some View {
-        NavigationStack(path: $navigationPath) {
-            LibraryView(
-                libraryStore: libraryStore,
-                engineManager: engineManager,
-                playback: playback,
-                syncService: syncService,
-                navigationPath: $navigationPath,
-                externalImportTrigger: $externalImportTrigger,
-                externalSearchTrigger: $externalSearchTrigger,
-                externalDismissSheetTrigger: $externalDismissSheetTrigger,
-                hasActiveSheet: $hasActiveLibrarySheet
-            )
-            .navigationDestination(for: PaperNavigationTarget.self) { target in
-                if let paper = libraryStore.papers.first(where: { $0.id == target.paperID }) {
-                    ReaderView(
-                        paper: paper,
-                        autoStartPlayback: target.autoPlay,
-                        libraryStore: libraryStore,
-                        engineManager: engineManager,
-                        playback: playback
-                    )
-                    .id(paper.id)
-                } else {
-                    ContentUnavailableView(
-                        "Paper Unavailable",
-                        systemImage: "doc.questionmark",
-                        description: Text("This paper may have been deleted.")
+        TabView(selection: $compactTab) {
+            Tab("Papers", systemImage: "doc.text", value: CompactTab.papers) {
+                compactStack(.papers) { compactLibrary(shelf: .paper) }
+            }
+            Tab("Books", systemImage: "book.closed", value: CompactTab.books) {
+                compactStack(.books) { compactLibrary(shelf: .book) }
+            }
+            Tab("Notes", systemImage: "highlighter", value: CompactTab.notes) {
+                compactStack(.notes) {
+                    AnnotationsListView(
+                        papers: libraryStore.papers,
+                        scopedPaper: nil,
+                        annotationStore: .shared,
+                        onJumpToAnnotation: { paper, annotation in
+                            navigationPath = [PaperNavigationTarget(
+                                paperID: paper.id,
+                                autoPlay: false,
+                                initialBlockID: annotation.anchor.start.blockID
+                            )]
+                        }
                     )
                 }
             }
@@ -210,7 +269,16 @@ struct MainWindowRootView: View {
         } content: {
             Group {
                 if sidebarSelection == .highlightsAndNotes {
-                    HighlightsNotesContentPlaceholderView()
+                    AnnotationsListView(
+                        papers: libraryStore.papers,
+                        scopedPaper: nil,
+                        annotationStore: .shared,
+                        onJumpToAnnotation: { paper, annotation in
+                            autoPlayPaperID = nil
+                            initialJumpBlockID = annotation.anchor.start.blockID
+                            selectedPaperID = paper.id
+                        }
+                    )
                 } else {
                     LibraryView(
                         libraryStore: libraryStore,
@@ -222,7 +290,13 @@ struct MainWindowRootView: View {
                         selectedPaperID: $selectedPaperID,
                         isEmbeddedInSplitView: true,
                         onOpenPaperInSplit: { paper, autoPlay in
+                            initialJumpBlockID = nil
                             autoPlayPaperID = autoPlay ? paper.id : nil
+                            selectedPaperID = paper.id
+                        },
+                        onOpenPaperAtBlockInSplit: { paper, blockID in
+                            autoPlayPaperID = nil
+                            initialJumpBlockID = blockID
                             selectedPaperID = paper.id
                         },
                         externalImportTrigger: $externalImportTrigger,
@@ -235,19 +309,20 @@ struct MainWindowRootView: View {
             .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
         } detail: {
             Group {
-                if sidebarSelection == .highlightsAndNotes {
-                    HighlightsNotesPlaceholderView(playback: playback) {
-                        sidebarSelection = .all
-                    }
-                } else if let paper = selectedPaper {
+                if let paper = selectedPaper {
                     ReaderView(
                         paper: paper,
                         autoStartPlayback: autoPlayPaperID == paper.id,
+                        initialJumpBlockID: initialJumpBlockID,
                         libraryStore: libraryStore,
                         engineManager: engineManager,
                         playback: playback
                     )
-                    .id(paper.id)
+                    .id("\(paper.id.uuidString)-\(initialJumpBlockID ?? "")")
+                } else if sidebarSelection == .highlightsAndNotes {
+                    HighlightsNotesDetailView(playback: playback, papers: libraryStore.papers, annotationStore: .shared) {
+                        sidebarSelection = .all
+                    }
                 } else {
                     NoPaperSelectedDetailView(
                         playback: playback,

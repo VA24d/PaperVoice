@@ -1,3 +1,4 @@
+import Annotations
 import PaperModel
 import SwiftUI
 import UniformTypeIdentifiers
@@ -12,7 +13,10 @@ struct LibraryView: View {
     var libraryFilter: LibraryFilter = .all
     var selectedPaperID: Binding<UUID?>? = nil
     var isEmbeddedInSplitView: Bool = false
+    /// iPhone tabs: show only this shelf (Papers or Books), with its own Continue shelf.
+    var compactShelf: Shelf? = nil
     var onOpenPaperInSplit: ((Paper, Bool) -> Void)? = nil
+    var onOpenPaperAtBlockInSplit: ((Paper, String?) -> Void)? = nil
     @Binding var externalImportTrigger: Bool
     @Binding var externalSearchTrigger: Bool
     @Binding var externalDismissSheetTrigger: Bool
@@ -42,6 +46,8 @@ struct LibraryView: View {
     @State private var renameCollectionText = ""
     @State private var importPickerError: String?
     @State private var isFileDropTargeted = false
+    @State private var annotationStore = AnnotationStore.shared
+    @State private var showingAllHighlights = false
 
     init(
         libraryStore: LibraryStore,
@@ -52,7 +58,9 @@ struct LibraryView: View {
         libraryFilter: LibraryFilter = .all,
         selectedPaperID: Binding<UUID?>? = nil,
         isEmbeddedInSplitView: Bool = false,
+        compactShelf: Shelf? = nil,
         onOpenPaperInSplit: ((Paper, Bool) -> Void)? = nil,
+        onOpenPaperAtBlockInSplit: ((Paper, String?) -> Void)? = nil,
         externalImportTrigger: Binding<Bool> = .constant(false),
         externalSearchTrigger: Binding<Bool> = .constant(false),
         externalDismissSheetTrigger: Binding<Bool> = .constant(false),
@@ -66,7 +74,9 @@ struct LibraryView: View {
         self.libraryFilter = libraryFilter
         self.selectedPaperID = selectedPaperID
         self.isEmbeddedInSplitView = isEmbeddedInSplitView
+        self.compactShelf = compactShelf
         self.onOpenPaperInSplit = onOpenPaperInSplit
+        self.onOpenPaperAtBlockInSplit = onOpenPaperAtBlockInSplit
         self._externalImportTrigger = externalImportTrigger
         self._externalSearchTrigger = externalSearchTrigger
         self._externalDismissSheetTrigger = externalDismissSheetTrigger
@@ -82,11 +92,14 @@ struct LibraryView: View {
     }
 
     private var displayedPapers: [Paper] {
-        let base = libraryStore.filteredPapers(
+        var base = libraryStore.filteredPapers(
             query: searchQuery,
             collectionID: activeCollectionID,
             sortOrder: sortOrder
         )
+        if let compactShelf, !isEmbeddedInSplitView {
+            base = base.filter { $0.shelf == compactShelf }
+        }
         guard isEmbeddedInSplitView else { return base }
 
         switch libraryFilter {
@@ -98,9 +111,9 @@ struct LibraryView: View {
         case .all, .collection:
             return base
         case .papers:
-            return base.filter { $0.source != .epub }
+            return base.filter { $0.shelf == .paper }
         case .books:
-            return base.filter { $0.source == .epub }
+            return base.filter { $0.shelf == .book }
         case .finished:
             return base.filter { effectiveProgressFraction(for: $0) >= 0.98 }
         }
@@ -113,7 +126,11 @@ struct LibraryView: View {
             return []
         }
 
-        let inProgress: [ContinueShelfItem] = libraryStore.papers.compactMap { paper in
+        let shelfPapers = libraryStore.papers.filter { paper in
+            guard let compactShelf, !isEmbeddedInSplitView else { return true }
+            return paper.shelf == compactShelf
+        }
+        let inProgress: [ContinueShelfItem] = shelfPapers.compactMap { paper in
             guard let progress = libraryStore.progress(for: paper.id) else { return nil }
             // Finished papers leave the Continue shelf, as in Apple Books.
             guard libraryStore.progressFraction(for: paper) < 0.98 else { return nil }
@@ -132,6 +149,7 @@ struct LibraryView: View {
         }
 
         if let fallback = libraryStore.continueListeningPaper,
+           compactShelf == nil || isEmbeddedInSplitView || fallback.shelf == compactShelf,
            libraryStore.progressFraction(for: fallback) < 0.98 {
             return [
                 ContinueShelfItem(
@@ -151,7 +169,13 @@ struct LibraryView: View {
     }
 
     private var navigationTitleText: String {
-        guard isEmbeddedInSplitView else { return "Library" }
+        guard isEmbeddedInSplitView else {
+            switch compactShelf {
+            case .paper: return "Papers"
+            case .book: return "Books"
+            case nil: return "Library"
+            }
+        }
         switch libraryFilter {
         case .continueReading: return "Continue"
         case .all: return "All Papers"
@@ -174,17 +198,36 @@ struct LibraryView: View {
             case .collection: return navigationTitleText
             }
         }
+        if let compactShelf { return selectedCollectionName ?? (compactShelf == .book ? "All Books" : "All Papers") }
         return selectedCollectionName ?? "All Papers"
     }
 
     private var anySheetPresented: Bool {
-        showingSettings || detailTargetPaper != nil || collectionTargetPaper != nil
+        showingSettings || showingAllHighlights || detailTargetPaper != nil || collectionTargetPaper != nil
+    }
+
+    private var trimmedSearchQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var papersByID: [UUID: Paper] {
+        Dictionary(uniqueKeysWithValues: libraryStore.papers.map { ($0.id, $0) })
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Group {
-                if layoutMode == .grid {
+                if !trimmedSearchQuery.isEmpty {
+                    LibrarySearchResultsView(
+                        query: trimmedSearchQuery,
+                        hits: annotationStore.librarySearchHits,
+                        isSearching: annotationStore.isSearchingLibrary,
+                        papersByID: papersByID,
+                        onSelectHit: { paper, hit in
+                            openPaper(paper, autoPlay: false, initialBlockID: hit.blockID)
+                        }
+                    )
+                } else if layoutMode == .grid {
                     gridBody
                 } else {
                     listBody
@@ -251,9 +294,47 @@ struct LibraryView: View {
 
                 if !isEmbeddedInSplitView {
                     Button {
+                        showingAllHighlights = true
+                    } label: {
+                        Label("Highlights & Notes", systemImage: "highlighter")
+                    }
+
+                    Button {
                         showingSettings = true
                     } label: {
                         Label("Settings", systemImage: "gearshape")
+                    }
+                }
+            }
+        }
+        .task(id: libraryStore.papers.map(\.id)) {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            await annotationStore.syncLibrarySearchIndex(papers: libraryStore.papers)
+        }
+        .task(id: trimmedSearchQuery) {
+            guard !trimmedSearchQuery.isEmpty else {
+                _ = await annotationStore.searchLibrary(query: "", papers: libraryStore.papers)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled else { return }
+            _ = await annotationStore.searchLibrary(query: trimmedSearchQuery, papers: libraryStore.papers)
+        }
+        .sheet(isPresented: $showingAllHighlights) {
+            NavigationStack {
+                AnnotationsListView(
+                    papers: libraryStore.papers,
+                    scopedPaper: nil,
+                    annotationStore: annotationStore,
+                    onJumpToAnnotation: { paper, annotation in
+                        showingAllHighlights = false
+                        openPaper(paper, autoPlay: false, initialBlockID: annotation.anchor.start.blockID)
+                    }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { showingAllHighlights = false }
                     }
                 }
             }
@@ -266,6 +347,7 @@ struct LibraryView: View {
         }
         .onChange(of: externalDismissSheetTrigger) { _, _ in
             showingSettings = false
+            showingAllHighlights = false
             detailTargetPaper = nil
             collectionTargetPaper = nil
         }
@@ -670,13 +752,15 @@ struct LibraryView: View {
         return libraryStore.progressFraction(for: paper)
     }
 
-    private func openPaper(_ paper: Paper, autoPlay: Bool) {
-        if isEmbeddedInSplitView, let onOpenPaperInSplit {
+    private func openPaper(_ paper: Paper, autoPlay: Bool, initialBlockID: String? = nil) {
+        if let initialBlockID, isEmbeddedInSplitView, let onOpenPaperAtBlockInSplit {
+            onOpenPaperAtBlockInSplit(paper, initialBlockID)
+        } else if isEmbeddedInSplitView, let onOpenPaperInSplit {
             onOpenPaperInSplit(paper, autoPlay)
         } else if isEmbeddedInSplitView, let selectedPaperID {
             selectedPaperID.wrappedValue = paper.id
         } else {
-            navigationPath.append(PaperNavigationTarget(paperID: paper.id, autoPlay: autoPlay))
+            navigationPath.append(PaperNavigationTarget(paperID: paper.id, autoPlay: autoPlay, initialBlockID: initialBlockID))
         }
     }
 
@@ -767,6 +851,16 @@ struct LibraryView: View {
             collectionTargetPaper = paper
         }
 
+        if paper.shelf == .book {
+            Button("Move to Papers", systemImage: "doc.text") {
+                libraryStore.setShelf(.paper, for: paper)
+            }
+        } else {
+            Button("Move to Books", systemImage: "book.closed") {
+                libraryStore.setShelf(.book, for: paper)
+            }
+        }
+
         ShareLink(
             item: PaperPackageTransferable(
                 paper: paper,
@@ -848,9 +942,16 @@ struct LibraryView: View {
 // MARK: - Navigation Target
 
 struct PaperNavigationTarget: Hashable, Identifiable {
-    var id: String { "\(paperID.uuidString)-\(autoPlay)" }
+    var id: String { "\(paperID.uuidString)-\(autoPlay)-\(initialBlockID ?? "")" }
     let paperID: UUID
     let autoPlay: Bool
+    let initialBlockID: String?
+
+    init(paperID: UUID, autoPlay: Bool, initialBlockID: String? = nil) {
+        self.paperID = paperID
+        self.autoPlay = autoPlay
+        self.initialBlockID = initialBlockID
+    }
 }
 
 // MARK: - Grid Card & List Row

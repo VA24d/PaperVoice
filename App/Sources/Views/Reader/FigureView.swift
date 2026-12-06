@@ -1,9 +1,11 @@
+import Annotations
 import PaperModel
 import SwiftUI
 import UIKit
 
 struct FigureView: View {
     let figure: Figure
+    var blockID: String = ""
     let paperDirectory: URL
     let activeUtterance: Utterance?
     let isBlockActive: Bool
@@ -11,9 +13,29 @@ struct FigureView: View {
     let fontSize: Double
     let lineSpacing: Double
     let footnotesByID: [String: Footnote]
+    var wholeBlockAnnotations: [Annotation] = []
+    var captionHighlightSpans: [TextHighlightSpan] = []
+    var doubleTapToHighlight: Bool = false
+    var isPencilEraserActive: Bool = false
     let onOpenCrossRef: (String) -> Void
+    var onTapCaptionSentence: ((TextPosition, CGRect) -> Void)? = nil
+    var onDoubleTapCaptionSentence: ((TextPosition) -> Void)? = nil
+    var onTapExistingAnnotation: ((UUID, CGRect) -> Void)? = nil
+    var onHighlightCaptionRange: ((TextPosition, TextPosition, AnnotationKind?, Bool) -> Void)? = nil
+    var onPencilTapSentence: ((TextPosition) -> Void)? = nil
+    var onPencilStrokeRange: ((TextPosition, TextPosition) -> Void)? = nil
 
     @State private var zoomedImage: UIImage?
+
+    private var figureBackgroundColor: Color {
+        if isBlockActive {
+            return theme.blockHighlightBackgroundColor
+        }
+        if let primary = wholeBlockAnnotations.first, !primary.kind.isUnderline {
+            return primary.kind.color.highlightFill(for: theme)
+        }
+        return theme.secondaryBackgroundColor.opacity(0.35)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -48,13 +70,23 @@ struct FigureView: View {
                 if !figure.caption.isEmpty {
                     ParagraphView(
                         inlines: figure.caption,
+                        blockID: blockID.isEmpty ? nil : blockID,
                         activeUtterance: activeUtterance,
                         isBlockActive: isBlockActive,
                         theme: theme,
                         fontSize: max(14, fontSize * 0.88),
                         lineSpacing: max(2, lineSpacing - 2),
                         footnotesByID: footnotesByID,
-                        onOpenCrossRef: onOpenCrossRef
+                        highlightSpans: captionHighlightSpans,
+                        doubleTapToHighlight: doubleTapToHighlight,
+                        isPencilEraserActive: isPencilEraserActive,
+                        onOpenCrossRef: onOpenCrossRef,
+                        onTapSentence: onTapCaptionSentence,
+                        onDoubleTapSentence: onDoubleTapCaptionSentence,
+                        onTapExistingAnnotation: onTapExistingAnnotation,
+                        onHighlightRange: onHighlightCaptionRange,
+                        onPencilTapSentence: onPencilTapSentence,
+                        onPencilStrokeRange: onPencilStrokeRange
                     )
                 }
             }
@@ -62,7 +94,14 @@ struct FigureView: View {
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 12)
-                .fill(isBlockActive ? theme.blockHighlightBackgroundColor : theme.secondaryBackgroundColor.opacity(0.35))
+                .fill(figureBackgroundColor)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(
+                            wholeBlockAnnotations.first?.kind.color.swatchColor.opacity(0.45) ?? .clear,
+                            lineWidth: wholeBlockAnnotations.isEmpty ? 0 : 1.5
+                        )
+                )
         )
         .fullScreenCover(item: zoomItemBinding) { item in
             ZoomableImageViewer(image: item.image) {

@@ -1,3 +1,4 @@
+import Annotations
 import PaperModel
 import SwiftUI
 import UIKit
@@ -8,6 +9,15 @@ struct EquationView: View {
     let isActive: Bool
     let theme: ReaderTheme
     let fontSize: Double
+    var blockAnnotations: [Annotation] = []
+    var isSearchMatch: Bool = false
+    var isCurrentSearchMatch: Bool = false
+    var onHighlightEquation: ((AnnotationKind?, Bool) -> Void)? = nil
+    var onSelectAnnotation: ((Annotation) -> Void)? = nil
+
+    private var primaryAnnotation: Annotation? {
+        blockAnnotations.first
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -30,10 +40,91 @@ struct EquationView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(isActive ? theme.blockHighlightBackgroundColor : theme.secondaryBackgroundColor.opacity(0.45))
-        )
+        .background(equationBackground)
+        .overlay(alignment: .bottom) {
+            if let primary = primaryAnnotation, primary.kind.isUnderline {
+                Rectangle()
+                    .fill(primary.kind.color.underlineColor(for: theme))
+                    .frame(height: 2.5)
+                    .padding(.horizontal, 10)
+            }
+        }
+        .contextMenu {
+            if let onHighlightEquation {
+                if let primary = primaryAnnotation {
+                    Button {
+                        onSelectAnnotation?(primary)
+                    } label: {
+                        Label("Edit Highlight & Note", systemImage: "square.and.pencil")
+                    }
+                } else {
+                    Button {
+                        onHighlightEquation(nil, false)
+                    } label: {
+                        Label("Highlight Equation", systemImage: "highlighter")
+                    }
+
+                    Menu("Highlight Color", systemImage: "paintpalette") {
+                        ForEach(AnnotationColor.allCases) { color in
+                            Button(color.displayName) {
+                                onHighlightEquation(.highlight(color), false)
+                            }
+                        }
+                        Button("Underline") {
+                            onHighlightEquation(.underline(.blue), false)
+                        }
+                    }
+
+                    Button {
+                        onHighlightEquation(nil, true)
+                    } label: {
+                        Label("Add Note", systemImage: "square.and.pencil")
+                    }
+                }
+            }
+
+            if let latex = equation.latex?.trimmingCharacters(in: .whitespacesAndNewlines), !latex.isEmpty {
+                Button {
+                    UIPasteboard.general.string = latex
+                } label: {
+                    Label("Copy as LaTeX", systemImage: "function")
+                }
+            }
+        }
+    }
+
+    private var equationBackground: some View {
+        let fill: Color = {
+            if isActive {
+                return theme.blockHighlightBackgroundColor
+            }
+            if isCurrentSearchMatch {
+                return Color.orange.opacity(0.28)
+            }
+            if isSearchMatch {
+                return Color.yellow.opacity(0.22)
+            }
+            if let primary = primaryAnnotation, !primary.kind.isUnderline {
+                return primary.kind.color.highlightFill(for: theme)
+            }
+            return theme.secondaryBackgroundColor.opacity(0.45)
+        }()
+
+        let borderColor: Color = {
+            if isCurrentSearchMatch { return Color.orange.opacity(0.85) }
+            if isSearchMatch { return Color.yellow.opacity(0.7) }
+            if let primary = primaryAnnotation {
+                return primary.kind.color.swatchColor.opacity(0.55)
+            }
+            return .clear
+        }()
+
+        return RoundedRectangle(cornerRadius: 10)
+            .fill(fill)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(borderColor, lineWidth: borderColor == .clear ? 0 : 1.5)
+            )
     }
 
     @ViewBuilder

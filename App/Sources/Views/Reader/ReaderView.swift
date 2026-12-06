@@ -1,3 +1,4 @@
+import Annotations
 import PaperModel
 import SwiftUI
 import UIKit
@@ -19,10 +20,12 @@ private enum ReaderSegment: Identifiable {
 struct ReaderView: View {
     let paper: Paper
     var autoStartPlayback: Bool = false
+    var initialJumpBlockID: String? = nil
 
     @Bindable var libraryStore: LibraryStore
     @Bindable var engineManager: SpeechEngineManager
     @Bindable var playback: PlaybackController
+    @Bindable var annotationStore: AnnotationStore
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -30,6 +33,7 @@ struct ReaderView: View {
     @State private var collapsedHeadingIDs: Set<String>
     @State private var summaryService: SectionSummaryService?
     @State private var qaService: PaperQAService?
+    @State private var searchIndex: PaperSearchIndex?
 
     @State private var showingOutline = false
     @State private var showingAsk = false
@@ -44,18 +48,56 @@ struct ReaderView: View {
     @State private var fallbackBannerDismissed = false
     @State private var didAutoStart = false
 
+    // Annotations & Search UI State
+    @State private var showingFindBar = false
+    @State private var findQuery = ""
+    @State private var findOptions = PaperSearchOptions()
+    @State private var findResults: [PaperSearchResult] = []
+    @State private var currentFindIndex = 0
+    @State private var showFindResultsList = false
+
+    @State private var showingHighlightsSheet = false
+    @State private var sentencePopoverTarget: SentencePopoverTarget?
+    @State private var existingAnnotationPopover: ExistingAnnotationTarget?
+    @State private var noteEditorTarget: NoteEditorTarget?
+    @State private var multiBlockStart: Block?
+    @State private var statusToastMessage: String?
+    @State private var toastTask: Task<Void, Never>?
+    @State private var scrollTask: Task<Void, Never>?
+
+    private struct SentencePopoverTarget: Identifiable {
+        let id = UUID()
+        let blockID: String
+        let position: TextPosition
+        let anchor: AnnotationAnchor
+    }
+
+    private struct ExistingAnnotationTarget: Identifiable {
+        let id = UUID()
+        let annotation: Annotation
+    }
+
+    private struct NoteEditorTarget: Identifiable {
+        let id = UUID()
+        let annotation: Annotation
+    }
+
     init(
         paper: Paper,
         autoStartPlayback: Bool = false,
+        initialJumpBlockID: String? = nil,
         libraryStore: LibraryStore,
         engineManager: SpeechEngineManager,
-        playback: PlaybackController
+        playback: PlaybackController,
+        annotationStore: AnnotationStore = .shared
     ) {
         self.paper = paper
         self.autoStartPlayback = autoStartPlayback
+        self.initialJumpBlockID = initialJumpBlockID
         self.libraryStore = libraryStore
         self.engineManager = engineManager
         self.playback = playback
+        self.annotationStore = annotationStore
 
         let initialHierarchy = ReaderLayout.analyze(paper: paper)
         self._hierarchy = State(initialValue: initialHierarchy)
@@ -89,8 +131,12 @@ struct ReaderView: View {
         paper.source != .epub && FileManager.default.fileExists(atPath: libraryStore.originalPDFURL(for: paper.id).path)
     }
 
+    private var activePaper: Paper {
+        libraryStore.papers.first(where: { $0.id == paper.id }) ?? paper
+    }
+
     private var sourceLabel: String {
-        switch paper.source {
+        switch activePaper.source {
         case .arxivHTML: "arXiv HTML"
         case .pdfOnDevice: "On-Device PDF"
         case .epub: "EPUB"
@@ -128,6 +174,23 @@ struct ReaderView: View {
             return nil
         }
         return playback.currentBlockID
+    }
+
+    private var paperAnnotations: [Annotation] {
+        annotationStore.annotations(for: paper.id)
+    }
+
+    private var segmentsByBlockID: [String: [(annotation: Annotation, segment: ResolvedAnchorSegment)]] {
+        annotationStore.resolvedSegmentsByBlockID(for: paper)
+    }
+
+    private var searchResultsByBlockID: [String: [PaperSearchResult]] {
+        Dictionary(grouping: findResults, by: \.blockID)
+    }
+
+    private var currentFindResultID: String? {
+        guard findResults.indices.contains(currentFindIndex) else { return nil }
+        return findResults[currentFindIndex].id
     }
 
     private var shouldShowPaperSummaryCard: Bool {
@@ -183,13 +246,18 @@ struct ReaderView: View {
 
     private var shouldShowFallbackBanner: Bool {
         guard !fallbackBannerDismissed else { return false }
-        if engineManager.selectedEngineChoice == .kokoro {
-            if case .ready = engineManager.kokoroState {
+        let choice: VoiceEngineChoice = engineManager.selectedEngineChoice == .pocket ? .pocket : .kokoro
+        if engineManager.selectedEngineChoice == .kokoro || engineManager.selectedEngineChoice == .pocket {
+            if case .ready = engineManager.state(for: choice) {
                 return false
             }
             return true
         }
         return playback.isUsingFallbackEngine
+    }
+
+    private var canHighlightCurrentSpoken: Bool {
+        playback.paper?.id == paper.id && playback.currentUtterance != nil
     }
 
     var body: some View {
@@ -199,86 +267,128 @@ struct ReaderView: View {
                     theme.backgroundColor
                         .ignoresSafeArea()
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if shouldShowFallbackBanner {
-                            fallbackBanner
-                        }
-
-                        if let error = playback.playbackError {
-                            errorBanner(error)
-                        }
-
-                        paperHeader
-                            .opacity(activeFocusBlockID == nil ? 1.0 : 0.35)
-
-                        Divider()
-                            .opacity(activeFocusBlockID == nil ? 0.4 : 0.18)
-
-                        if shouldShowPaperSummaryCard, let service = summaryService {
-                            SummaryCardView(
-                                title: "Paper in short",
-                                summary: service.summary(for: SectionSummaryService.paperSummaryKey),
-                                isLoading: service.isLoading(key: SectionSummaryService.paperSummaryKey),
-                                theme: theme,
-                                fontSize: effectiveFontSize,
-                                lineSpacing: lineSpacing,
-                                isPaperOverview: true
+                    VStack(spacing: 0) {
+                        if showingFindBar {
+                            InPaperFindBar(
+                                query: $findQuery,
+                                options: $findOptions,
+                                results: findResults,
+                                currentResultIndex: $currentFindIndex,
+                                showResultsList: $showFindResultsList,
+                                onSelectResult: { idx in
+                                    jumpToFindResult(at: idx, proxy: proxy)
+                                },
+                                onDismiss: {
+                                    closeFindBar()
+                                }
                             )
-                            .opacity(activeFocusBlockID == nil ? 1.0 : 0.35)
-                            .onAppear {
-                                service.ensurePaperSummary(for: paper)
-                            }
+                            .transition(.move(edge: .top).combined(with: .opacity))
                         }
 
-                        LazyVStack(alignment: .leading, spacing: 16) {
-                            ForEach(segments) { segment in
-                                segmentView(segment, proxy: proxy)
+                        if let startBlock = multiBlockStart {
+                            multiBlockSelectionBanner(startBlock: startBlock)
+                        }
+
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                if shouldShowFallbackBanner {
+                                    fallbackBanner
+                                }
+
+                                if let error = playback.playbackError {
+                                    errorBanner(error)
+                                }
+
+                                paperHeader
+                                    .opacity(activeFocusBlockID == nil ? 1.0 : 0.35)
+
+                                Divider()
+                                    .opacity(activeFocusBlockID == nil ? 0.4 : 0.18)
+
+                                if shouldShowPaperSummaryCard, let service = summaryService {
+                                    SummaryCardView(
+                                        title: "Paper in short",
+                                        summary: service.summary(for: SectionSummaryService.paperSummaryKey),
+                                        isLoading: service.isLoading(key: SectionSummaryService.paperSummaryKey),
+                                        theme: theme,
+                                        fontSize: effectiveFontSize,
+                                        lineSpacing: lineSpacing,
+                                        isPaperOverview: true
+                                    )
+                                    .opacity(activeFocusBlockID == nil ? 1.0 : 0.35)
+                                    .onAppear {
+                                        service.ensurePaperSummary(for: paper)
+                                    }
+                                }
+
+                                LazyVStack(alignment: .leading, spacing: 16) {
+                                    ForEach(segments) { segment in
+                                        segmentView(segment, proxy: proxy)
+                                    }
+                                }
+                                .animation(.easeInOut(duration: 0.25), value: activeFocusBlockID)
+                            }
+                            .frame(maxWidth: 680, alignment: .leading)
+                            .padding(.horizontal, horizontalPadding)
+                            .padding(.top, 12)
+                            .padding(.bottom, 120)
+                            .frame(maxWidth: .infinity)
+                        }
+                        .onScrollPhaseChange { _, newPhase in
+                            if newPhase == .interacting && playback.isPlaying {
+                                isAutoScrollPaused = true
                             }
                         }
-                        .animation(.easeInOut(duration: 0.25), value: activeFocusBlockID)
+                        .onChange(of: playback.currentBlockID) { _, newBlockID in
+                            guard playback.paper?.id == paper.id, let newBlockID else { return }
+                            let didExpand = expandSectionsContaining(blockID: newBlockID, includeSelfIfHeading: true)
+                            guard !isAutoScrollPaused, pendingJumpBlockID == nil else { return }
+                            scrollToBlock(newBlockID, anchor: .center, proxy: proxy, didExpand: didExpand)
+                        }
                     }
-                    .frame(maxWidth: 680, alignment: .leading)
-                    .padding(.horizontal, horizontalPadding)
-                    .padding(.top, 12)
-                    .padding(.bottom, 120)
-                    .frame(maxWidth: .infinity)
-                }
-                .onScrollPhaseChange { _, newPhase in
-                    if newPhase == .interacting && playback.isPlaying {
-                        isAutoScrollPaused = true
-                    }
-                }
-                .onChange(of: playback.currentBlockID) { _, newBlockID in
-                    guard playback.paper?.id == paper.id, let newBlockID else { return }
-                    let didExpand = expandSectionsContaining(blockID: newBlockID, includeSelfIfHeading: true)
-                    guard !isAutoScrollPaused else { return }
-                    scrollToBlock(newBlockID, anchor: .center, proxy: proxy, didExpand: didExpand)
-                }
 
-                VStack(spacing: 8) {
-                    if isAutoScrollPaused,
-                       playback.paper?.id == paper.id,
-                       let blockID = playback.currentBlockID {
-                        Button {
-                            isAutoScrollPaused = false
-                            let didExpand = expandSectionsContaining(blockID: blockID, includeSelfIfHeading: true)
-                            scrollToBlock(blockID, anchor: .center, proxy: proxy, didExpand: didExpand)
-                        } label: {
-                            Label("Jump to Current", systemImage: "arrow.down.to.line")
+                    VStack(spacing: 8) {
+                        if let statusToastMessage {
+                            Text(statusToastMessage)
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
+                                .padding(.vertical, 7)
                                 .background(.regularMaterial, in: Capsule())
                                 .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
-                        .buttonStyle(.plain)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
 
-                    MiniPlayerBar(playback: playback)
+                        if isAutoScrollPaused,
+                           playback.paper?.id == paper.id,
+                           let blockID = playback.currentBlockID {
+                            Button {
+                                isAutoScrollPaused = false
+                                let didExpand = expandSectionsContaining(blockID: blockID, includeSelfIfHeading: true)
+                                scrollToBlock(blockID, anchor: .center, proxy: proxy, didExpand: didExpand)
+                            } label: {
+                                Label("Jump to Current", systemImage: "arrow.down.to.line")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(.regularMaterial, in: Capsule())
+                                    .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                            }
+                            .buttonStyle(.plain)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+
+                        MiniPlayerBar(playback: playback)
+                    }
                 }
-                }
+                .background(
+                    PencilInteractionBridgeView(
+                        onToggleHighlighterEraser: {
+                            annotationStore.togglePencilHighlighterOrEraser()
+                            showToast(annotationStore.isPencilEraserActive ? "Pencil: Eraser" : "Pencil: Highlighter")
+                        }
+                    )
+                    .frame(width: 0, height: 0)
+                )
 
                 if showingAsk && horizontalSizeClass == .regular {
                     Divider()
@@ -292,52 +402,146 @@ struct ReaderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        askSeededBlock = nil
-                        if horizontalSizeClass == .regular {
+                    if horizontalSizeClass == .regular {
+                        if canHighlightCurrentSpoken {
+                            Button {
+                                highlightCurrentSpokenSentence()
+                            } label: {
+                                Image(systemName: "highlighter")
+                            }
+                            .accessibilityLabel("Highlight current spoken sentence")
+                        }
+
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                showingFindBar.toggle()
+                                if !showingFindBar { clearFindState() }
+                            }
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                        }
+                        .accessibilityLabel("Find in paper")
+
+                        Button {
+                            showingHighlightsSheet = true
+                        } label: {
+                            Image(systemName: paperAnnotations.isEmpty ? "bookmark" : "bookmark.fill")
+                        }
+                        .accessibilityLabel("Highlights and Notes")
+
+                        Button {
+                            askSeededBlock = nil
                             withAnimation(.easeInOut(duration: 0.22)) {
                                 showingAsk.toggle()
                             }
-                        } else {
-                            showingAsk = true
-                        }
-                    } label: {
-                        Image(systemName: "sparkles")
-                    }
-                    .accessibilityLabel("Ask about this paper")
-
-                    Button {
-                        showingOutline = true
-                    } label: {
-                        Image(systemName: "list.bullet.indent")
-                    }
-                    .accessibilityLabel("Outline")
-
-                    if hasOriginalPDF {
-                        Button {
-                            let page = currentBlockPageIndex ?? 0
-                            pdfSheetPage = PDFPageSelection(pageIndex: page)
                         } label: {
-                            Image(systemName: "doc.text.magnifyingglass")
+                            Image(systemName: "sparkles")
                         }
-                        .accessibilityLabel("Show Original PDF")
-                    }
+                        .accessibilityLabel("Ask about this paper")
 
-                    Button {
-                        showingAppearance = true
-                    } label: {
-                        Image(systemName: "textformat.size")
-                    }
-                    .accessibilityLabel("Reading Appearance")
-                    .popover(isPresented: $showingAppearance) {
-                        ReaderAppearancePopover(
-                            preferences: $engineManager.readerPreferences,
-                            isSummaryModelAvailable: SectionSummaryService.isModelAvailable
-                        )
-                        .presentationCompactAdaptation(.popover)
+                        Button {
+                            showingOutline = true
+                        } label: {
+                            Image(systemName: "list.bullet.indent")
+                        }
+                        .accessibilityLabel("Outline")
+
+                        if hasOriginalPDF {
+                            Button {
+                                let page = currentBlockPageIndex ?? 0
+                                pdfSheetPage = PDFPageSelection(pageIndex: page)
+                            } label: {
+                                Image(systemName: "doc.text.magnifyingglass")
+                            }
+                            .accessibilityLabel("Show Original PDF")
+                        }
+
+                        Button {
+                            showingAppearance = true
+                        } label: {
+                            Image(systemName: "textformat.size")
+                        }
+                        .accessibilityLabel("Reading Appearance")
+                    } else {
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                showingFindBar.toggle()
+                                if !showingFindBar { clearFindState() }
+                            }
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                        }
+                        .accessibilityLabel("Find in paper")
+
+                        Button {
+                            showingHighlightsSheet = true
+                        } label: {
+                            Image(systemName: paperAnnotations.isEmpty ? "bookmark" : "bookmark.fill")
+                        }
+                        .accessibilityLabel("Highlights and Notes")
+
+                        Button {
+                            askSeededBlock = nil
+                            showingAsk = true
+                        } label: {
+                            Image(systemName: "sparkles")
+                        }
+                        .accessibilityLabel("Ask about this paper")
                     }
 
                     Menu {
+                        if horizontalSizeClass != .regular {
+                            if canHighlightCurrentSpoken {
+                                Button("Highlight Spoken Sentence", systemImage: "highlighter") {
+                                    highlightCurrentSpokenSentence()
+                                }
+                            }
+                            Button("Outline", systemImage: "list.bullet.indent") {
+                                showingOutline = true
+                            }
+                            if hasOriginalPDF {
+                                Button("Show Original PDF", systemImage: "doc.text.magnifyingglass") {
+                                    pdfSheetPage = PDFPageSelection(pageIndex: currentBlockPageIndex ?? 0)
+                                }
+                            }
+                            Button("Reading Appearance", systemImage: "textformat.size") {
+                                showingAppearance = true
+                            }
+                            Divider()
+                        }
+                        Menu("Highlight Color", systemImage: "paintpalette") {
+                            ForEach(AnnotationColor.allCases) { color in
+                                Button {
+                                    annotationStore.activeColor = color
+                                } label: {
+                                    if annotationStore.activeColor == color {
+                                        Label(color.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(color.displayName)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Toggle("Underline Style", isOn: $annotationStore.activeStyleIsUnderline)
+                        }
+
+                        Toggle(
+                            "Double-Tap Sentence to Highlight",
+                            isOn: $annotationStore.doubleTapSentenceToHighlight
+                        )
+
+                        Button {
+                            annotationStore.togglePencilHighlighterOrEraser()
+                            showToast(annotationStore.isPencilEraserActive ? "Pencil: Eraser" : "Pencil: Highlighter")
+                        } label: {
+                            Label(
+                                annotationStore.isPencilEraserActive ? "Pencil Mode: Eraser" : "Pencil Mode: Highlighter",
+                                systemImage: annotationStore.isPencilEraserActive ? "eraser" : "pencil.tip"
+                            )
+                        }
+
+                        Divider()
+
                         if canCollapseAnySection {
                             Button("Collapse All Sections", systemImage: "rectangle.compress.vertical") {
                                 collapseAllSections()
@@ -372,6 +576,8 @@ struct ReaderView: View {
                                         let refreshed = ReaderLayout.analyze(paper: updated)
                                         hierarchy = refreshed
                                         collapsedHeadingIDs = Self.loadCollapsedHeadingIDs(for: updated.id, hierarchy: refreshed)
+                                        searchIndex = PaperSearchIndex(paper: updated)
+                                        annotationStore.loadAnnotations(for: updated)
                                         await playback.load(
                                             paper: updated,
                                             libraryStore: libraryStore,
@@ -392,6 +598,104 @@ struct ReaderView: View {
                         Image(systemName: "ellipsis.circle")
                     }
                     .accessibilityLabel("More actions")
+                    .popover(isPresented: $showingAppearance) {
+                        ReaderAppearancePopover(
+                            preferences: $engineManager.readerPreferences,
+                            annotationStore: annotationStore,
+                            isSummaryModelAvailable: SectionSummaryService.isModelAvailable
+                        )
+                        .presentationCompactAdaptation(.popover)
+                    }
+                }
+            }
+            .focusedSceneValue(\.readerCommandActions, ReaderCommandActions(
+                togglePlayPause: {
+                    isAutoScrollPaused = false
+                    playback.togglePlayPause()
+                },
+                previousSentence: {
+                    isAutoScrollPaused = false
+                    playback.previousSentence()
+                },
+                nextSentence: {
+                    isAutoScrollPaused = false
+                    playback.nextSentence()
+                },
+                previousSection: {
+                    isAutoScrollPaused = false
+                    playback.previousSection()
+                },
+                nextSection: {
+                    isAutoScrollPaused = false
+                    playback.nextSection()
+                },
+                toggleFindInPaper: {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        showingFindBar.toggle()
+                        if !showingFindBar { clearFindState() }
+                    }
+                },
+                highlightCurrentSentence: {
+                    highlightCurrentSpokenSentence()
+                },
+                dismissSheet: {
+                    dismissTopmostReaderOverlay()
+                }
+            ))
+            .popover(item: $sentencePopoverTarget) { target in
+                sentenceActionPopover(target: target)
+                    .presentationCompactAdaptation(.popover)
+            }
+            .popover(item: $existingAnnotationPopover) { target in
+                HighlightColorMenu(
+                    selectedColor: target.annotation.kind.color,
+                    isUnderline: target.annotation.kind.isUnderline,
+                    showNoteAction: true,
+                    showDeleteAction: true,
+                    onSelectKind: { newKind in
+                        annotationStore.updateKind(id: target.annotation.id, kind: newKind, paper: paper)
+                        existingAnnotationPopover = nil
+                    },
+                    onAddNote: {
+                        let item = target.annotation
+                        existingAnnotationPopover = nil
+                        noteEditorTarget = NoteEditorTarget(annotation: item)
+                    },
+                    onDelete: {
+                        annotationStore.deleteAnnotation(id: target.annotation.id, paper: paper)
+                        existingAnnotationPopover = nil
+                    }
+                )
+                .presentationCompactAdaptation(.popover)
+            }
+            .sheet(item: $noteEditorTarget) { target in
+                NoteEditorSheet(
+                    excerpt: target.annotation.anchor.textQuote.exact,
+                    annotation: target.annotation,
+                    onSave: { updated in
+                        annotationStore.upsert(updated, paper: paper)
+                    },
+                    onDelete: {
+                        annotationStore.deleteAnnotation(id: target.annotation.id, paper: paper)
+                    }
+                )
+            }
+            .sheet(isPresented: $showingHighlightsSheet) {
+                NavigationStack {
+                    AnnotationsListView(
+                        papers: [paper],
+                        scopedPaper: paper,
+                        annotationStore: annotationStore,
+                        onJumpToAnnotation: { _, item in
+                            showingHighlightsSheet = false
+                            pendingJumpBlockID = item.anchor.start.blockID
+                        }
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showingHighlightsSheet = false }
+                        }
+                    }
                 }
             }
             .sheet(isPresented: $showingOutline) {
@@ -407,7 +711,11 @@ struct ReaderView: View {
             .sheet(item: $pdfSheetPage) { selection in
                 PDFPageSheet(
                     pdfURL: libraryStore.originalPDFURL(for: paper.id),
-                    initialPageIndex: selection.pageIndex
+                    initialPageIndex: selection.pageIndex,
+                    annotatedPDFURL: annotationStore.annotatedPDFURL(for: paper.id),
+                    inkSidecarURL: annotationStore.pdfInkSidecarURL(for: paper.id),
+                    paper: paper,
+                    annotations: paperAnnotations
                 )
             }
             .sheet(isPresented: $showingSettings) {
@@ -434,12 +742,20 @@ struct ReaderView: View {
                 pendingJumpBlockID = nil
                 jumpToCitedBlock(blockID, proxy: proxy)
             }
+            .onChange(of: findQuery) { _, _ in
+                runFindSearch(proxy: proxy)
+            }
+            .onChange(of: findOptions) { _, _ in
+                runFindSearch(proxy: proxy)
+            }
         }
         .preferredColorScheme(theme.preferredColorScheme)
         .onChange(of: paper) { _, newPaper in
             let updated = ReaderLayout.analyze(paper: newPaper)
             hierarchy = updated
             collapsedHeadingIDs = Self.loadCollapsedHeadingIDs(for: newPaper.id, hierarchy: updated)
+            searchIndex = PaperSearchIndex(paper: newPaper)
+            annotationStore.loadAnnotations(for: newPaper)
             summaryService?.cancelAll()
             summaryService = SectionSummaryService(
                 paperID: newPaper.id,
@@ -457,11 +773,15 @@ struct ReaderView: View {
             qaService?.stopGenerating()
             qaService?.stopSpeaking(resumePaperIfNeeded: false)
             flashTask?.cancel()
+            toastTask?.cancel()
+            scrollTask?.cancel()
         }
         .task(id: paper.id) {
             #if DEBUG
             ReaderLayout.verifySelfCheckOnce()
             #endif
+            searchIndex = PaperSearchIndex(paper: paper)
+            annotationStore.loadAnnotations(for: paper)
             if summaryService?.paperID != paper.id {
                 summaryService?.cancelAll()
                 summaryService = SectionSummaryService(paperID: paper.id, paperDirectory: paperDirectory)
@@ -476,15 +796,21 @@ struct ReaderView: View {
             if playback.paper?.id == paper.id, let activeID = playback.currentBlockID {
                 _ = expandSectionsContaining(blockID: activeID, includeSelfIfHeading: true)
             }
+            if let initialJumpBlockID {
+                pendingJumpBlockID = initialJumpBlockID
+            }
             if autoStartPlayback && !didAutoStart {
                 didAutoStart = true
                 playback.play()
             }
             #if DEBUG && targetEnvironment(simulator)
             await runSimulatorQAHooksIfRequested()
+            await runSimulatorAnnotationHooksIfRequested()
             #endif
         }
     }
+
+    // MARK: - Segment View
 
     @ViewBuilder
     private func segmentView(_ segment: ReaderSegment, proxy: ScrollViewProxy) -> some View {
@@ -492,6 +818,8 @@ struct ReaderView: View {
         case .block(let block):
             let isCollapsible = collapsibleHeadingSet.contains(block.id)
             let isDimmed = activeFocusBlockID != nil && activeFocusBlockID != block.id
+            let blockAnnots = segmentsByBlockID[block.id] ?? []
+            let blockSearch = searchResultsByBlockID[block.id] ?? []
 
             BlockView(
                 block: block,
@@ -504,6 +832,13 @@ struct ReaderView: View {
                 isCollapsibleHeading: isCollapsible,
                 isCollapsed: collapsedHeadingIDs.contains(block.id),
                 isFlashed: flashedBlockID == block.id,
+                blockAnnotations: blockAnnots,
+                searchResults: blockSearch,
+                currentSearchResultID: currentFindResultID,
+                doubleTapToHighlight: annotationStore.doubleTapSentenceToHighlight,
+                isPencilEraserActive: annotationStore.isPencilEraserActive,
+                hasPendingRangeStart: multiBlockStart != nil,
+                isRangeStartBlock: multiBlockStart?.id == block.id,
                 onToggleCollapse: isCollapsible ? { toggleSection(block.id) } : nil,
                 onTapPlay: { tapped in
                     isAutoScrollPaused = false
@@ -522,6 +857,70 @@ struct ReaderView: View {
                 onAskAboutBlock: { selected in
                     askSeededBlock = selected
                     showingAsk = true
+                },
+                onTapSentence: { blockID, pos, _ in
+                    handleTapSentence(blockID: blockID, position: pos)
+                },
+                onDoubleTapSentence: { blockID, pos in
+                    highlightSentenceAt(blockID: blockID, position: pos)
+                },
+                onTapExistingAnnotation: { annotID, _ in
+                    if let item = paperAnnotations.first(where: { $0.id == annotID }) {
+                        if annotationStore.isPencilEraserActive {
+                            annotationStore.deleteAnnotation(id: item.id, paper: paper)
+                            showToast("Highlight Removed")
+                        } else {
+                            existingAnnotationPopover = ExistingAnnotationTarget(annotation: item)
+                        }
+                    }
+                },
+                onHighlightTextRange: { blockID, startPos, endPos, kind, openNote in
+                    let s = BlockTextPosition(blockID: blockID, position: startPos)
+                    let e = BlockTextPosition(blockID: blockID, position: endPos)
+                    if let anchor = AnnotationAnchor.make(from: s, to: e, in: paper) {
+                        let created = annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
+                        if openNote {
+                            noteEditorTarget = NoteEditorTarget(annotation: created)
+                        } else {
+                            showToast("Highlighted")
+                        }
+                    }
+                },
+                onHighlightWholeBlock: { blk, kind, openNote in
+                    if let anchor = AnnotationAnchor.makeWholeBlock(blockID: blk.id, in: paper) {
+                        let created = annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
+                        if openNote {
+                            noteEditorTarget = NoteEditorTarget(annotation: created)
+                        } else {
+                            showToast("Highlighted")
+                        }
+                    }
+                },
+                onHighlightTableRegion: { blockID, region, kind, openNote in
+                    if let anchor = AnnotationAnchor.makeTableRegion(blockID: blockID, region: region, in: paper) {
+                        let created = annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
+                        if openNote {
+                            noteEditorTarget = NoteEditorTarget(annotation: created)
+                        } else {
+                            showToast("Table Highlighted")
+                        }
+                    }
+                },
+                onPencilTapSentence: { blockID, pos in
+                    handlePencilTapSentence(blockID: blockID, position: pos)
+                },
+                onPencilStrokeRange: { blockID, startPos, endPos in
+                    handlePencilStroke(blockID: blockID, startPos: startPos, endPos: endPos)
+                },
+                onEditAnnotation: { item in
+                    noteEditorTarget = NoteEditorTarget(annotation: item)
+                },
+                onStartMultiBlockRange: { blk in
+                    multiBlockStart = blk
+                    showToast("Tap end block to complete highlight")
+                },
+                onFinishMultiBlockRange: { endBlk in
+                    completeMultiBlockRange(to: endBlk)
                 }
             )
             .opacity(isDimmed ? 0.35 : 1.0)
@@ -557,6 +956,8 @@ struct ReaderView: View {
                 fontSize: effectiveFontSize,
                 lineSpacing: lineSpacing,
                 footnotesByID: footnotesByID,
+                highlightSpansByBlockID: referenceHighlightSpans(for: refBlocks),
+                flashedBlockID: flashedBlockID,
                 onTapBlock: { tapped in
                     isAutoScrollPaused = false
                     playback.playFromBlock(tapped.id)
@@ -574,6 +975,277 @@ struct ReaderView: View {
             )
             .opacity(isDimmed ? 0.35 : 1.0)
             .id(groupID)
+        }
+    }
+
+    // MARK: - Annotation Actions
+
+    private func handleTapSentence(blockID: String, position: TextPosition) {
+        if let startBlk = multiBlockStart,
+           let endBlk = hierarchy.displayBlocks.first(where: { $0.id == blockID }) {
+            let startPos = BlockTextPosition(blockID: startBlk.id, inline: 0, offset: 0)
+            let endPos = BlockTextPosition(blockID: endBlk.id, position: position)
+            multiBlockStart = nil
+            if let sentEnd = SentenceRangeResolver.sentenceAnchor(at: endPos, in: paper),
+               let combined = AnnotationAnchor.make(from: startPos, to: sentEnd.end, in: paper) {
+                annotationStore.addAnnotation(for: paper, anchor: combined)
+                showToast("Multi-Block Highlight Added")
+                return
+            }
+        }
+
+        let pos = BlockTextPosition(blockID: blockID, position: position)
+        guard let anchor = SentenceRangeResolver.sentenceAnchor(at: pos, in: paper) else {
+            return
+        }
+        sentencePopoverTarget = SentencePopoverTarget(blockID: blockID, position: position, anchor: anchor)
+    }
+
+    private func highlightSentenceAt(blockID: String, position: TextPosition, kind: AnnotationKind? = nil) {
+        let pos = BlockTextPosition(blockID: blockID, position: position)
+        guard let anchor = SentenceRangeResolver.sentenceAnchor(at: pos, in: paper) else { return }
+        annotationStore.addAnnotation(for: paper, anchor: anchor, kind: kind)
+        showToast("Sentence Highlighted")
+    }
+
+    private func handlePencilTapSentence(blockID: String, position: TextPosition) {
+        let pos = BlockTextPosition(blockID: blockID, position: position)
+        guard let anchor = SentenceRangeResolver.sentenceAnchor(at: pos, in: paper) else { return }
+        if annotationStore.isPencilEraserActive {
+            eraseAnnotations(overlapping: anchor)
+        } else {
+            annotationStore.addAnnotation(for: paper, anchor: anchor)
+            showToast("Sentence Highlighted")
+        }
+    }
+
+    private func handlePencilStroke(blockID: String, startPos: TextPosition, endPos: TextPosition) {
+        let s = BlockTextPosition(blockID: blockID, position: startPos)
+        let e = BlockTextPosition(blockID: blockID, position: endPos)
+        guard let anchor = SentenceRangeResolver.sentenceAnchorRange(from: s, to: e, in: paper)
+            ?? AnnotationAnchor.make(from: s, to: e, in: paper) else {
+            return
+        }
+        if annotationStore.isPencilEraserActive {
+            eraseAnnotations(overlapping: anchor)
+        } else {
+            annotationStore.addAnnotation(for: paper, anchor: anchor)
+            showToast("Highlight Added")
+        }
+    }
+
+    private func eraseAnnotations(overlapping targetAnchor: AnnotationAnchor) {
+        let targetBlocks = Set(targetAnchor.resolvedSegments(in: paper).map(\.blockID))
+        var deletedAny = false
+        for item in paperAnnotations {
+            let itemBlocks = Set(item.anchor.resolvedSegments(in: paper).map(\.blockID))
+            if !targetBlocks.isDisjoint(with: itemBlocks) {
+                annotationStore.deleteAnnotation(id: item.id, paper: paper)
+                deletedAny = true
+            }
+        }
+        if deletedAny {
+            showToast("Highlight Erased")
+        }
+    }
+
+    private func highlightCurrentSpokenSentence() {
+        guard let utterance = playback.currentUtterance,
+              playback.paper?.id == paper.id else {
+            return
+        }
+        if annotationStore.highlightUtterance(utterance, in: paper) != nil {
+            showToast("Highlighted Spoken Sentence")
+        }
+    }
+
+    private func completeMultiBlockRange(to endBlock: Block) {
+        guard let startBlock = multiBlockStart else { return }
+        multiBlockStart = nil
+        guard let startAnchor = AnnotationAnchor.makeWholeBlock(blockID: startBlock.id, in: paper),
+              let endAnchor = AnnotationAnchor.makeWholeBlock(blockID: endBlock.id, in: paper),
+              let combined = AnnotationAnchor.make(from: startAnchor.start, to: endAnchor.end, in: paper) else {
+            return
+        }
+        annotationStore.addAnnotation(for: paper, anchor: combined)
+        showToast("Multi-Block Highlight Added")
+    }
+
+    private func sentenceActionPopover(target: SentencePopoverTarget) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(target.anchor.textQuote.exact)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .frame(maxWidth: 240, alignment: .leading)
+
+            HStack(spacing: 12) {
+                ForEach(AnnotationColor.allCases) { color in
+                    Button {
+                        annotationStore.activeColor = color
+                        annotationStore.addAnnotation(for: paper, anchor: target.anchor, kind: .highlight(color))
+                        sentencePopoverTarget = nil
+                        showToast("Sentence Highlighted")
+                    } label: {
+                        Circle()
+                            .fill(color.swatchColor)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Highlight \(color.displayName)")
+                }
+            }
+
+            Divider()
+
+            Button {
+                annotationStore.addAnnotation(for: paper, anchor: target.anchor)
+                sentencePopoverTarget = nil
+                showToast("Sentence Highlighted")
+            } label: {
+                Label("Highlight Sentence", systemImage: "highlighter")
+            }
+
+            Button {
+                let created = annotationStore.addAnnotation(for: paper, anchor: target.anchor)
+                sentencePopoverTarget = nil
+                noteEditorTarget = NoteEditorTarget(annotation: created)
+            } label: {
+                Label("Add Note", systemImage: "square.and.pencil")
+            }
+
+            Button {
+                sentencePopoverTarget = nil
+                isAutoScrollPaused = false
+                playback.playFromBlock(target.blockID)
+            } label: {
+                Label("Play from Here", systemImage: "play.fill")
+            }
+        }
+        .font(.subheadline)
+        .padding(14)
+    }
+
+    private func multiBlockSelectionBanner(startBlock: Block) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "selection.pin.in.out")
+                .foregroundStyle(.tint)
+            Text("Tap an ending block or sentence to complete highlight")
+                .font(.caption.weight(.medium))
+            Spacer()
+            Button("Cancel") {
+                multiBlockStart = nil
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func referenceHighlightSpans(for refBlocks: [Block]) -> [String: [TextHighlightSpan]] {
+        var map: [String: [TextHighlightSpan]] = [:]
+        let segsMap = segmentsByBlockID
+        let searchMap = searchResultsByBlockID
+        for block in refBlocks {
+            var spans: [TextHighlightSpan] = []
+            for entry in segsMap[block.id] ?? [] {
+                if case .textRange(_, _, _, let sInl, let sOff, let eInl, let eOff) = entry.segment.coverage {
+                    spans.append(TextHighlightSpan(
+                        id: entry.annotation.id.uuidString,
+                        startInline: sInl,
+                        startOffset: sOff,
+                        endInline: eInl,
+                        endOffset: eOff,
+                        source: .annotation(entry.annotation.id, entry.annotation.kind)
+                    ))
+                }
+            }
+            for res in searchMap[block.id] ?? [] {
+                spans.append(TextHighlightSpan(
+                    id: "search-\(res.id)",
+                    startInline: res.anchor.start.position.inline,
+                    startOffset: res.anchor.start.position.offset,
+                    endInline: res.anchor.end.position.inline,
+                    endOffset: res.anchor.end.position.offset,
+                    source: .searchMatch(isCurrent: res.id == currentFindResultID)
+                ))
+            }
+            if !spans.isEmpty {
+                map[block.id] = spans
+            }
+        }
+        return map
+    }
+
+    // MARK: - Find in Paper
+
+    private func runFindSearch(proxy: ScrollViewProxy) {
+        let trimmed = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            findResults = []
+            currentFindIndex = 0
+            return
+        }
+        let idx = searchIndex ?? PaperSearchIndex(paper: paper)
+        if searchIndex == nil { searchIndex = idx }
+        let results = idx.search(trimmed, options: findOptions)
+        findResults = results
+        currentFindIndex = 0
+        if !results.isEmpty {
+            jumpToFindResult(at: 0, proxy: proxy)
+        }
+    }
+
+    private func jumpToFindResult(at index: Int, proxy: ScrollViewProxy) {
+        guard findResults.indices.contains(index) else { return }
+        let hit = findResults[index]
+        isAutoScrollPaused = true
+        let didExpand = expandSectionsContaining(blockID: hit.blockID, includeSelfIfHeading: true)
+        scrollToBlock(hit.blockID, anchor: .center, proxy: proxy, didExpand: didExpand)
+        flashBlock(hit.blockID)
+    }
+
+    private func closeFindBar() {
+        withAnimation(.snappy(duration: 0.2)) {
+            showingFindBar = false
+        }
+        clearFindState()
+    }
+
+    private func clearFindState() {
+        findQuery = ""
+        findResults = []
+        currentFindIndex = 0
+        showFindResultsList = false
+    }
+
+    private func dismissTopmostReaderOverlay() -> Bool {
+        if noteEditorTarget != nil { noteEditorTarget = nil; return true }
+        if existingAnnotationPopover != nil { existingAnnotationPopover = nil; return true }
+        if sentencePopoverTarget != nil { sentencePopoverTarget = nil; return true }
+        if showingHighlightsSheet { showingHighlightsSheet = false; return true }
+        if pdfSheetPage != nil { pdfSheetPage = nil; return true }
+        if showingOutline { showingOutline = false; return true }
+        if showingAppearance { showingAppearance = false; return true }
+        if showingSettings { showingSettings = false; return true }
+        if showingAsk { showingAsk = false; return true }
+        if showingFindBar { closeFindBar(); return true }
+        if multiBlockStart != nil { multiBlockStart = nil; return true }
+        return false
+    }
+
+    private func showToast(_ message: String) {
+        toastTask?.cancel()
+        withAnimation(.snappy(duration: 0.2)) {
+            statusToastMessage = message
+        }
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.6))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy(duration: 0.2)) {
+                statusToastMessage = nil
+            }
         }
     }
 
@@ -613,6 +1285,10 @@ struct ReaderView: View {
         isAutoScrollPaused = true
         let didExpand = expandSectionsContaining(blockID: blockID, includeSelfIfHeading: true)
         scrollToBlock(blockID, anchor: .center, proxy: proxy, didExpand: didExpand)
+        flashBlock(blockID)
+    }
+
+    private func flashBlock(_ blockID: String) {
         flashTask?.cancel()
         flashedBlockID = blockID
         flashTask = Task { @MainActor in
@@ -653,6 +1329,113 @@ struct ReaderView: View {
                 try? await Task.sleep(for: .milliseconds(350))
             }
             pendingJumpBlockID = target.primaryBlockID
+        }
+    }
+
+    private func runSimulatorAnnotationHooksIfRequested() async {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: "reimportPDF"), paper.source != .pdfOnDevice, hasOriginalPDF {
+            await libraryStore.reimport(paper: paper, using: .pdfOnDevice)
+            if let updated = libraryStore.papers.first(where: { $0.id == paper.id }) {
+                let refreshed = ReaderLayout.analyze(paper: updated)
+                hierarchy = refreshed
+                collapsedHeadingIDs = Self.loadCollapsedHeadingIDs(for: updated.id, hierarchy: refreshed)
+                searchIndex = PaperSearchIndex(paper: updated)
+                annotationStore.loadAnnotations(for: updated)
+            }
+        }
+        if defaults.bool(forKey: "seedVerifyAnnotations") {
+            seedVerificationAnnotationsIfNeeded()
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        if let findText = defaults.string(forKey: "openFind"), !findText.isEmpty {
+            showingFindBar = true
+            findQuery = findText
+            showFindResultsList = true
+        }
+        if defaults.bool(forKey: "openHighlights") {
+            showingHighlightsSheet = true
+        }
+        if let jumpID = defaults.string(forKey: "jumpBlockID"), !jumpID.isEmpty {
+            pendingJumpBlockID = jumpID
+        }
+        if defaults.object(forKey: "openPDFPage") != nil {
+            let pageIdx = defaults.integer(forKey: "openPDFPage")
+            pdfSheetPage = PDFPageSelection(pageIndex: max(0, pageIdx))
+        }
+    }
+
+    private func seedVerificationAnnotationsIfNeeded() {
+        let activePaper = libraryStore.papers.first(where: { $0.id == paper.id }) ?? paper
+        guard annotationStore.annotations(for: activePaper.id).isEmpty else { return }
+        let ordered = activePaper.inReadingOrder()
+
+        // 1. Highlight a sentence containing inline math (or first body sentence for PDF papers)
+        if let mathBlock = ordered.blocks.first(where: { block in
+            guard case .paragraph(let inlines) = block.kind else { return false }
+            return inlines.contains { if case .math = $0 { return true }; return false }
+        }) {
+            let mathIdx: Int = {
+                if case .paragraph(let inlines) = mathBlock.kind {
+                    return inlines.firstIndex { if case .math = $0 { return true }; return false } ?? 0
+                }
+                return 0
+            }()
+            let pos = BlockTextPosition(blockID: mathBlock.id, inline: mathIdx, offset: 0)
+            if let anchor = SentenceRangeResolver.sentenceAnchor(at: pos, in: ordered) {
+                annotationStore.addAnnotation(
+                    for: ordered,
+                    anchor: anchor,
+                    kind: .highlight(.yellow),
+                    note: "Inline math sentence verified"
+                )
+            }
+        } else if let bodyBlock = ordered.blocks.first(where: { block in
+            guard block.role == .body, case .paragraph(let inlines) = block.kind else { return false }
+            return inlines.displayText.count > 40
+        }) {
+            let pos = BlockTextPosition(blockID: bodyBlock.id, inline: 0, offset: 0)
+            if let anchor = SentenceRangeResolver.sentenceAnchor(at: pos, in: ordered) {
+                annotationStore.addAnnotation(
+                    for: ordered,
+                    anchor: anchor,
+                    kind: .highlight(.yellow),
+                    note: "Two-column PDF sentence highlight"
+                )
+            }
+        }
+
+        // 2. Highlight first display equation atomically
+        if let eqBlock = ordered.blocks.first(where: {
+            if case .equation = $0.kind { return true }
+            return false
+        }), let eqAnchor = AnnotationAnchor.makeWholeBlock(blockID: eqBlock.id, in: ordered) {
+            annotationStore.addAnnotation(
+                for: ordered,
+                anchor: eqAnchor,
+                kind: .highlight(.blue),
+                note: "Key loss formulation"
+            )
+        }
+
+        // 3. Highlight a Table row + cell if table exists
+        if let tblBlock = ordered.blocks.first(where: {
+            if case .table(let t) = $0.kind { return t.rows.count > 2 }
+            return false
+        }), case .table(let table) = tblBlock.kind {
+            let colCount = TableGrid(table: table).columnCount
+            if let rowAnchor = AnnotationAnchor.makeTableRegion(
+                blockID: tblBlock.id,
+                region: .row(min(2, table.rows.count - 1), columnCount: max(1, colCount)),
+                in: ordered
+            ) {
+                annotationStore.addAnnotation(
+                    for: ordered,
+                    anchor: rowAnchor,
+                    kind: .highlight(.green),
+                    note: "Table row highlight"
+                )
+            }
         }
     }
     #endif
@@ -738,15 +1521,19 @@ struct ReaderView: View {
         proxy: ScrollViewProxy,
         didExpand: Bool
     ) {
-        if didExpand {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(60))
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    proxy.scrollTo(targetID, anchor: anchor)
-                }
+        scrollTask?.cancel()
+        scrollTask = Task { @MainActor in
+            if didExpand {
+                try? await Task.sleep(for: .milliseconds(80))
             }
-        } else {
-            withAnimation(.easeInOut(duration: 0.3)) {
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(targetID, anchor: anchor)
+            }
+            // Second pass helps LazyVStack settle accurately on distant blocks (tables/equations).
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
                 proxy.scrollTo(targetID, anchor: anchor)
             }
         }
@@ -810,21 +1597,23 @@ struct ReaderView: View {
     }
 
     private var fallbackBanner: some View {
-        HStack(alignment: .center, spacing: 12) {
+        let choice: VoiceEngineChoice = engineManager.selectedEngineChoice == .pocket ? .pocket : .kokoro
+        let engineState = engineManager.state(for: choice)
+        return HStack(alignment: .center, spacing: 12) {
             Image(systemName: "waveform.badge.exclamationmark")
                 .font(.title3)
                 .foregroundStyle(.orange)
 
             VStack(alignment: .leading, spacing: 4) {
-                switch engineManager.kokoroState {
+                switch engineState {
                 case .notInstalled:
                     Text("Using Apple voice fallback")
                         .font(.subheadline.weight(.semibold))
-                    Text("Download Kokoro neural voice for natural offline reading.")
+                    Text("Download the \(choice.displayName) voice for natural offline reading.")
                         .font(.caption)
                         .foregroundStyle(theme.mutedTextColor)
                 case .downloading(let progress):
-                    Text("Downloading Kokoro neural voice… \(Int(progress * 100))%")
+                    Text("Downloading the \(choice.displayName) voice… \(Int(progress * 100))%")
                         .font(.subheadline.weight(.semibold))
                     ProgressView(value: progress)
                 case .unavailable(let reason):
@@ -846,9 +1635,9 @@ struct ReaderView: View {
 
             Spacer()
 
-            if case .notInstalled = engineManager.kokoroState {
+            if case .notInstalled = engineState {
                 Button("Download") {
-                    Task { await engineManager.downloadKokoroModel() }
+                    Task { await engineManager.downloadModel(for: choice) }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -897,8 +1686,53 @@ private struct PDFPageSelection: Identifiable {
     let pageIndex: Int
 }
 
+private struct PencilInteractionBridgeView: UIViewRepresentable {
+    let onToggleHighlighterEraser: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onToggleHighlighterEraser: onToggleHighlighterEraser)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        let interaction = UIPencilInteraction()
+        interaction.delegate = context.coordinator
+        view.addInteraction(interaction)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onToggleHighlighterEraser = onToggleHighlighterEraser
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIPencilInteractionDelegate {
+        var onToggleHighlighterEraser: () -> Void
+
+        init(onToggleHighlighterEraser: @escaping () -> Void) {
+            self.onToggleHighlighterEraser = onToggleHighlighterEraser
+        }
+
+        func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+            onToggleHighlighterEraser()
+        }
+
+        @available(iOS 17.5, *)
+        func pencilInteraction(
+            _ interaction: UIPencilInteraction,
+            didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze
+        ) {
+            if squeeze.phase == .ended {
+                onToggleHighlighterEraser()
+            }
+        }
+    }
+}
+
 private struct ReaderAppearancePopover: View {
     @Binding var preferences: ReaderPreferences
+    @Bindable var annotationStore: AnnotationStore
     let isSummaryModelAvailable: Bool
 
     var body: some View {
@@ -949,6 +1783,9 @@ private struct ReaderAppearancePopover: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.top, -6)
+
+                Toggle("Double-Tap Sentence to Highlight", isOn: $annotationStore.doubleTapSentenceToHighlight)
+                    .font(.subheadline)
 
                 Toggle("Show Summaries", isOn: $preferences.showSummaries)
                     .font(.subheadline)

@@ -1,3 +1,4 @@
+import Annotations
 import AVFoundation
 import NeuralTTS
 import Foundation
@@ -43,6 +44,12 @@ final class PlaybackController {
     var currentSectionTitle: String? {
         guard let blockID = currentBlockID, paper != nil else { return nil }
         return sectionTitleByBlockID[blockID]
+    }
+
+    /// Returns a normalized `AnnotationAnchor` for the currently spoken utterance.
+    func currentSpokenAnnotationAnchor() -> AnnotationAnchor? {
+        guard let paper, let utterance = currentUtterance else { return nil }
+        return SentenceRangeResolver.anchor(for: utterance, in: paper)
     }
 
     var progressFraction: Double {

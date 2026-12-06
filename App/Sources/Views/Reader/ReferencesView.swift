@@ -1,3 +1,4 @@
+import Annotations
 import PaperModel
 import SwiftUI
 
@@ -8,13 +9,18 @@ struct ReferencesView: View {
     let fontSize: Double
     let lineSpacing: Double
     let footnotesByID: [String: Footnote]
+    var highlightSpansByBlockID: [String: [TextHighlightSpan]] = [:]
+    var flashedBlockID: String? = nil
     let onTapBlock: (Block) -> Void
     let onShowOriginalPage: (Int) -> Void
     let onOpenCrossRef: (String) -> Void
 
     @State private var isExpanded = false
 
-    private var containsActiveUtterance: Bool {
+    private var containsActiveOrFlashedUtterance: Bool {
+        if let flashedBlockID, blocks.contains(where: { $0.id == flashedBlockID }) {
+            return true
+        }
         guard let activeBlockID = activeUtterance?.blockID else { return false }
         return blocks.contains(where: { $0.id == activeBlockID })
     }
@@ -25,6 +31,7 @@ struct ReferencesView: View {
                 ForEach(blocks) { block in
                     if case .reference(let label, let content) = block.kind {
                         let isBlockActive = activeUtterance?.blockID == block.id
+                        let isFlashed = flashedBlockID == block.id
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             if let label, !label.isEmpty {
                                 Text(label)
@@ -33,12 +40,14 @@ struct ReferencesView: View {
                             }
                             ParagraphView(
                                 inlines: content,
+                                blockID: block.id,
                                 activeUtterance: isBlockActive ? activeUtterance : nil,
                                 isBlockActive: isBlockActive,
                                 theme: theme,
                                 fontSize: max(14, fontSize * 0.85),
                                 lineSpacing: max(2, lineSpacing - 2),
                                 footnotesByID: footnotesByID,
+                                highlightSpans: highlightSpansByBlockID[block.id] ?? [],
                                 onOpenCrossRef: onOpenCrossRef
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -48,7 +57,7 @@ struct ReferencesView: View {
                         .padding(.horizontal, 6)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
-                                .fill(isBlockActive ? theme.blockHighlightBackgroundColor : .clear)
+                                .fill(isFlashed ? Color.accentColor.opacity(0.20) : (isBlockActive ? theme.blockHighlightBackgroundColor : .clear))
                         )
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -88,8 +97,8 @@ struct ReferencesView: View {
             RoundedRectangle(cornerRadius: 12)
                 .fill(theme.secondaryBackgroundColor.opacity(0.45))
         )
-        .onChange(of: containsActiveUtterance) { _, isActive in
-            if isActive && !isExpanded {
+        .onChange(of: containsActiveOrFlashedUtterance) { _, shouldExpand in
+            if shouldExpand && !isExpanded {
                 isExpanded = true
             }
         }

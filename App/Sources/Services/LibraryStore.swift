@@ -479,6 +479,7 @@ final class LibraryStore {
             activeImport?.phase = .saving
             updatedPaper.id = paper.id
             updatedPaper.importedAt = paper.importedAt
+            updatedPaper.shelfOverride = paper.shelfOverride
 
             try Self.replaceAssetsAndWritePaper(updatedPaper, from: stagingDir, to: paperDir)
             try? FileManager.default.removeItem(at: stagingDir)
@@ -644,6 +645,22 @@ final class LibraryStore {
             lastOpened: Self.encodeUUIDDateMap(lastOpenedByPaperID),
             utteranceCounts: Self.encodeUUIDIntMap(utteranceCountByPaperID)
         )
+    }
+
+    /// Files a document on the Papers or Books shelf. Writes paper.json so the choice syncs with the paper.
+    func setShelf(_ shelf: Shelf, for paper: Paper) {
+        guard let idx = papers.firstIndex(where: { $0.id == paper.id }) else { return }
+        var updated = papers[idx]
+        // Matching the automatic result clears the override instead of pinning it.
+        updated.shelfOverride = nil
+        updated.shelfOverride = (updated.shelf == shelf) ? nil : shelf
+        papers[idx] = updated
+        do {
+            try Self.writePaper(updated, to: paperDirectory(for: paper.id))
+        } catch {
+            // Non-fatal: the choice still applies for this session.
+        }
+        saveMetadata()
     }
 
     func saveMetadata() {

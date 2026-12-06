@@ -12,7 +12,7 @@ struct PaperCoverArtView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var targetAspect: CGFloat {
-        paper.source == .epub ? 0.72 : 0.74
+        paper.shelf == .book ? 0.72 : 0.74
     }
 
     var body: some View {

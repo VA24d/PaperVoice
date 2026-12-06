@@ -32,6 +32,8 @@ struct ReaderCommandActions {
     var nextSentence: (() -> Void)?
     var previousSection: (() -> Void)?
     var nextSection: (() -> Void)?
+    var toggleFindInPaper: (() -> Void)?
+    var highlightCurrentSentence: (() -> Void)?
     var dismissSheet: (() -> Bool)?
 }
 
@@ -70,11 +72,15 @@ struct PaperVoiceCommands: Commands {
             .keyboardShortcut("o", modifiers: .command)
             .disabled(windowActions == nil)
 
-            Button("Search Library", systemImage: "magnifyingglass") {
-                windowActions?.focusSearch?()
+            Button(readerActions?.toggleFindInPaper != nil ? "Find in Paper" : "Search Library", systemImage: "magnifyingglass") {
+                if let toggleFind = readerActions?.toggleFindInPaper {
+                    toggleFind()
+                } else {
+                    windowActions?.focusSearch?()
+                }
             }
             .keyboardShortcut("f", modifiers: .command)
-            .disabled(windowActions?.focusSearch == nil)
+            .disabled(readerActions?.toggleFindInPaper == nil && windowActions?.focusSearch == nil)
 
             if let openInWindow = windowActions?.openSelectedInNewWindow {
                 Button("Open in New Window", systemImage: "macwindow.badge.plus") {
@@ -185,6 +191,14 @@ struct PaperVoiceCommands: Commands {
             }
             .keyboardShortcut("]", modifiers: [.command, .shift])
             .disabled(playback.utterances.isEmpty)
+
+            Divider()
+
+            Button("Highlight Current Sentence", systemImage: "highlighter") {
+                readerActions?.highlightCurrentSentence?()
+            }
+            .keyboardShortcut("h", modifiers: .command)
+            .disabled(readerActions?.highlightCurrentSentence == nil || playback.currentUtterance == nil)
         }
     }
 
