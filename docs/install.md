@@ -55,10 +55,11 @@ With path 2 working, the Mac can keep the app signed by itself:
 DEVELOPMENT_TEAM=A1B2C3D4E5 make auto-deploy-install
 ```
 
-This installs a LaunchAgent (`~/Library/LaunchAgents/local.papervoice.autodeploy.plist`) that wakes every 6 hours and runs `App/scripts/auto-deploy.sh`. A run reinstalls the app when either of these is true:
+This installs a LaunchAgent (`~/Library/LaunchAgents/local.papervoice.autodeploy.plist`) that wakes every 6 hours and runs `App/scripts/auto-deploy.sh`. Each run checks every paired iPhone and iPad it can reach, and reinstalls the app on a device when any of these is true:
 
 - the provisioning profile expires within 48 hours. The script deletes the old profile first so Xcode fetches a new 7-day one;
-- the `main` branch on GitHub has a commit the phone does not have yet.
+- the `main` branch on GitHub has a commit that device does not have yet;
+- the device has never had a deploy from this Mac (a new iPad, say). Plug it in by USB once so Xcode pairs it and registers it with your team.
 
 Otherwise it logs "nothing to do" and exits. It builds from its own clone in `~/Library/Application Support/PaperVoice/auto-deploy/src`, so only commits pushed to `main` reach the phone; edits in your working copy stay off it until you push them.
 

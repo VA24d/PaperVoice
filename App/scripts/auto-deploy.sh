@@ -55,8 +55,8 @@ profiles_for_app() {
   rm -f "$tmp"
 }
 
-# First paired physical iPhone/iPad devicectl can see (USB or Wi-Fi): "<id>|<name>|<transport>".
-reachable_device() {
+# Every paired physical iPhone/iPad devicectl can reach (USB or Wi-Fi), one "<id>|<name>|<transport>" per line.
+reachable_devices() {
   local json
   json="$(mktemp)"
   xcrun devicectl list devices --json-output "$json" >/dev/null 2>&1 || { rm -f "$json"; return 1; }
@@ -64,6 +64,7 @@ reachable_device() {
 import json, sys
 devices = json.load(open(sys.argv[1])).get("result", {}).get("devices", [])
 want = sys.argv[2]
+found = False
 for d in devices:
     hw, conn, props = d.get("hardwareProperties", {}), d.get("connectionProperties", {}), d.get("deviceProperties", {})
     if hw.get("reality") != "physical" or hw.get("platform") not in ("iOS", "iPadOS"):
@@ -78,8 +79,8 @@ for d in devices:
     if not transport:
         continue
     print(f'{d.get("identifier")}|{props.get("name", "iPhone")}|{transport}')
-    sys.exit(0)
-sys.exit(1)
+    found = True
+sys.exit(0 if found else 1)
 PY
   local rc=$?
   rm -f "$json"
@@ -133,7 +134,7 @@ uninstall_agent() {
 show_status() {
   [[ -f "$CONFIG" ]] && cat "$CONFIG" || echo "not configured"
   launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && echo "agent: loaded" || echo "agent: not loaded"
-  [[ -f "$STATE" ]] && cat "$STATE"
+  for f in "$STATE_DIR"/state-*; do [[ -f "$f" ]] && { echo "--- ${f##*/state-}"; cat "$f"; }; done
   if [[ -f "$CONFIG" ]]; then
     # shellcheck disable=SC1090
     source "$CONFIG"; BUNDLE_ID="${BUNDLE_ID:-local.papervoice.$DEVELOPMENT_TEAM}"
@@ -157,35 +158,43 @@ run_deploy() {
   fi
   trap 'rm -rf "$LOCK_DIR"' EXIT   # global: a local would be gone by the time the EXIT trap runs
 
-  local now soonest="" reason=""
+  local now soonest="" renew_reason=""
   now="$(date +%s)"
   while IFS='|' read -r f exp; do
     [[ -z "$soonest" || "$exp" -gt "$soonest" ]] && soonest="$exp"
   done < <(profiles_for_app)
+  if [[ -z "$soonest" ]]; then renew_reason="no profile yet"
+  elif (( soonest - now < RENEW_HOURS * 3600 )); then renew_reason="profile expires $(date -r "$soonest" '+%a %d %b %H:%M')"
+  fi
 
-  local remote_head last_head=""
+  local remote_head
   remote_head="$(git ls-remote "$REPO_URL" "refs/heads/$BRANCH" 2>/dev/null | cut -f1)"
-  [[ -f "$STATE" ]] && last_head="$(sed -n 's/^commit=//p' "$STATE")"
 
-  if [[ "$force" == 1 ]]; then reason="forced"
-  elif [[ -z "$soonest" ]]; then reason="no profile yet"
-  elif (( soonest - now < RENEW_HOURS * 3600 )); then reason="profile expires $(date -r "$soonest" '+%a %d %b %H:%M')"
-  elif [[ -n "$remote_head" && "$remote_head" != "$last_head" ]]; then reason="new commit ${remote_head:0:7}"
-  else
-    log "nothing to do: profile valid until $(date -r "$soonest" '+%a %d %b %H:%M'), $BRANCH at ${last_head:0:7}"
+  local devices
+  if ! devices="$(reachable_devices)"; then
+    log "no paired iPhone or iPad is reachable over Wi-Fi or USB; checking again in ${INTERVAL_HOURS}h"
     exit 0
   fi
 
-  local device
-  if ! device="$(reachable_device)"; then
-    log "deploy needed ($reason) but no paired iPhone is reachable over Wi-Fi or USB; retrying in ${INTERVAL_HOURS}h"
-    exit 0
-  fi
-  IFS='|' read -r dev_id dev_name transport <<<"$device"
-  log "deploying ($reason) to $dev_name over $transport"
+  # Decide per device: each one keeps its own state file, so a device that was away gets the build later.
+  local plan=() dev_id dev_name transport dev_state last_head reason
+  while IFS='|' read -r dev_id dev_name transport; do
+    dev_state="$STATE_DIR/state-$dev_id"
+    last_head=""; [[ -f "$dev_state" ]] && last_head="$(sed -n 's/^commit=//p' "$dev_state")"
+    if [[ "$force" == 1 ]]; then reason="forced"
+    elif [[ -n "$renew_reason" ]]; then reason="$renew_reason"
+    elif [[ -z "$last_head" ]]; then reason="first deploy to this device"
+    elif [[ -n "$remote_head" && "$remote_head" != "$last_head" ]]; then reason="new commit ${remote_head:0:7}"
+    else
+      log "nothing to do for $dev_name: profile valid until $(date -r "$soonest" '+%a %d %b %H:%M'), $BRANCH at ${last_head:0:7}"
+      continue
+    fi
+    plan+=("$dev_id|$dev_name|$transport|$reason")
+  done <<<"$devices"
+  (( ${#plan[@]} )) || exit 0
 
-  # Renewing: drop the old profile so Xcode asks Apple for a fresh 7-day one.
-  if [[ "$reason" == profile* || "$force" == 1 ]]; then
+  # Renewing: drop the old profile once so Xcode asks Apple for a fresh 7-day one.
+  if [[ -n "$renew_reason" || "$force" == 1 ]]; then
     profiles_for_app | while IFS='|' read -r f exp; do rm -f "$f"; done
   fi
 
@@ -196,19 +205,25 @@ run_deploy() {
   git -C "$CLONE" reset --quiet --hard "origin/$BRANCH"
   git -C "$CLONE" clean -qfdx -e App/.build
 
-  if DEVICE_ID="$dev_id" CONFIGURATION=Release "$CLONE/App/scripts/deploy-device.sh" >>"$LOG" 2>&1; then
-    local head expiry=""
-    head="$(git -C "$CLONE" rev-parse HEAD)"
-    while IFS='|' read -r f exp; do expiry="$exp"; done < <(profiles_for_app)
-    printf 'commit=%s\ndeployed=%s\ndevice=%s\nprofile_expires=%s\n' "$head" "$(date '+%Y-%m-%d %H:%M')" \
-      "$dev_name" "$([[ -n "$expiry" ]] && date -r "$expiry" '+%Y-%m-%d %H:%M')" >"$STATE"
-    log "installed ${head:0:7} on $dev_name"
-    notify "Updated on $dev_name" "Build ${head:0:7} installed over $transport."
-  else
-    log "deploy failed (is the phone unlocked?); see $LOG, retrying in ${INTERVAL_HOURS}h"
-    notify "Install failed" "Unlock $dev_name; PaperVoice retries in ${INTERVAL_HOURS} hours."
-    exit 1
-  fi
+  local entry head expiry failed=0
+  head="$(git -C "$CLONE" rev-parse HEAD)"
+  for entry in "${plan[@]}"; do
+    IFS='|' read -r dev_id dev_name transport reason <<<"$entry"
+    log "deploying ($reason) to $dev_name over $transport"
+    if DEVICE_ID="$dev_id" CONFIGURATION=Release "$CLONE/App/scripts/deploy-device.sh" >>"$LOG" 2>&1; then
+      expiry=""
+      while IFS='|' read -r f exp; do expiry="$exp"; done < <(profiles_for_app)
+      printf 'commit=%s\ndeployed=%s\ndevice=%s\nprofile_expires=%s\n' "$head" "$(date '+%Y-%m-%d %H:%M')" \
+        "$dev_name" "$([[ -n "$expiry" ]] && date -r "$expiry" '+%Y-%m-%d %H:%M')" >"$STATE_DIR/state-$dev_id"
+      log "installed ${head:0:7} on $dev_name"
+      notify "Updated on $dev_name" "Build ${head:0:7} installed over $transport."
+    else
+      failed=1
+      log "deploy to $dev_name failed (is it unlocked?); see $LOG, retrying in ${INTERVAL_HOURS}h"
+      notify "Install failed" "Unlock $dev_name; PaperVoice retries in ${INTERVAL_HOURS} hours."
+    fi
+  done
+  return $failed
 }
 
 case "${1:---run}" in

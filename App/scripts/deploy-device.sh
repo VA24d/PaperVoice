@@ -101,6 +101,7 @@ xcodebuild \
   -configuration "$CONFIGURATION" \
   -derivedDataPath "$DERIVED_DATA" \
   -allowProvisioningUpdates \
+  -allowProvisioningDeviceRegistration \
   DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
   PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
   build
