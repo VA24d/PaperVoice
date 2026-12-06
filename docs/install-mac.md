@@ -17,7 +17,7 @@ Pick one option. 1 and 2 put an app store on the iPhone that renews PaperVoice f
 4. In iloader, sign in with your Apple ID and install SideStore. iloader also writes the pairing file SideStore needs. The sign-in alert on the iPhone may name a "MacBook Pro": iloader identifies itself that way.
 5. Open SideStore on the iPhone, go to **Sources**, tap **+**, and add:
    ```
-   https://github.com/VA24d/PaperVoice/releases/latest/download/altstore-source.json
+   https://github.com/papervoice-app/PaperVoice/releases/latest/download/altstore-source.json
    ```
 6. Open the PaperVoice source and tap **Get**.
 

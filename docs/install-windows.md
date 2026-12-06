@@ -1,6 +1,6 @@
 # Installing PaperVoice from Windows
 
-Xcode only runs on macOS, so on Windows you install the prebuilt app from the [releases page](https://github.com/VA24d/PaperVoice/releases). Pick one option.
+Xcode only runs on macOS, so on Windows you install the prebuilt app from the [releases page](https://github.com/papervoice-app/PaperVoice/releases). Pick one option.
 
 | Option | You need | Renewal every 7 days |
 |---|---|---|
@@ -22,7 +22,7 @@ Needs 64-bit Windows 8 or later. Windows on ARM is not supported.
 5. In iloader, sign in with your Apple ID and install SideStore. If the iPhone asks to approve a sign-in, approve it and type the code it shows into iloader. The alert may name a "MacBook Pro": iloader identifies itself that way.
 6. Open SideStore on the iPhone, go to **Sources**, tap **+**, and add:
    ```
-   https://github.com/VA24d/PaperVoice/releases/latest/download/altstore-source.json
+   https://github.com/papervoice-app/PaperVoice/releases/latest/download/altstore-source.json
    ```
 7. Open the PaperVoice source and tap **Get**.
 
@@ -43,7 +43,7 @@ AltStore renews apps when AltServer, iTunes and iCloud are running on a PC on th
 The simplest route for a one-off install. There is no automatic renewal, so you repeat it every 7 days.
 
 1. Install iTunes from Apple (see the note above), then [Sideloadly](https://sideloadly.io).
-2. Download [`PaperVoice.ipa`](https://github.com/VA24d/PaperVoice/releases/latest/download/PaperVoice.ipa).
+2. Download [`PaperVoice.ipa`](https://github.com/papervoice-app/PaperVoice/releases/latest/download/PaperVoice.ipa).
 3. Connect the iPhone by USB and unlock it. In Sideloadly, drop the IPA onto the window, enter your Apple ID and click **Start**.
 4. Every 7 days, run Sideloadly again with the same Apple ID and the newest IPA. Your library and progress stay on the iPhone.
 

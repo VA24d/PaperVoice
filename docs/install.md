@@ -16,8 +16,8 @@ Your papers, books, highlights and settings stay on the device when the 7-day si
 
 The release files are:
 
-- SideStore and AltStore source: `https://github.com/VA24d/PaperVoice/releases/latest/download/altstore-source.json`
-- The app itself: [`PaperVoice.ipa`](https://github.com/VA24d/PaperVoice/releases/latest/download/PaperVoice.ipa)
+- SideStore and AltStore source: `https://github.com/papervoice-app/PaperVoice/releases/latest/download/altstore-source.json`
+- The app itself: [`PaperVoice.ipa`](https://github.com/papervoice-app/PaperVoice/releases/latest/download/PaperVoice.ipa)
 
 ## Free Apple ID limits
 

@@ -11,7 +11,7 @@
 
 <p align="center">
 <a href="docs/install.md">Install</a> ·
-<a href="https://github.com/VA24d/PaperVoice/releases">Releases</a> ·
+<a href="https://github.com/papervoice-app/PaperVoice/releases">Releases</a> ·
 <a href="docs/kokoro-sample-r2vul.m4a">Voice sample</a> ·
 <a href="docs/spec.md">Design spec</a>
 </p>
@@ -81,7 +81,7 @@ Listen to [41 seconds of the voice](docs/kokoro-sample-r2vul.m4a) reading a head
 * **Already have SideStore or AltStore?** Add this source, then tap **Get**:
 
   ```
-  https://github.com/VA24d/PaperVoice/releases/latest/download/altstore-source.json
+  https://github.com/papervoice-app/PaperVoice/releases/latest/download/altstore-source.json
   ```
 
 * **Requirements:** iOS or iPadOS 26 and a free Apple ID. Formula explanations, table summaries and on-device questions need Apple Intelligence; without it, formulas are read symbol by symbol and tables row by row.
