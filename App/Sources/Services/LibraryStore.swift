@@ -415,6 +415,8 @@ final class LibraryStore {
                 updatedPaper = try await Self.importWithArxiv(pdfURL: pdfURL, assetsDir: stagingDir)
             case .pdfOnDevice:
                 updatedPaper = try await Self.importWithPDF(pdfURL: pdfURL, assetsDir: stagingDir)
+            case .epub:
+                throw ImportError.parse("EPUB books cannot be re-imported from a PDF.")
             }
 
             activeImport?.phase = .saving

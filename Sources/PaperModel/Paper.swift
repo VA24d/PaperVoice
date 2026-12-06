@@ -11,6 +11,9 @@ public struct Paper: Codable, Sendable, Identifiable, Hashable {
     public var blocks: [Block]
     public var footnotes: [Footnote]
     public var importedAt: Date
+    /// Cover image relative to the paper folder (an EPUB's own cover, or one the app rendered).
+    /// nil until one exists; older paper.json files decode without it.
+    public var coverImagePath: String?
 
     public init(id: UUID = UUID(), title: String, authors: [String] = [], arxivID: String? = nil,
                 source: ImportSource, blocks: [Block] = [], footnotes: [Footnote] = [], importedAt: Date = .now) {
@@ -22,6 +25,7 @@ public struct Paper: Codable, Sendable, Identifiable, Hashable {
 public enum ImportSource: String, Codable, Sendable, Hashable {
     case arxivHTML
     case pdfOnDevice
+    case epub
 }
 
 /// What part of the paper a block belongs to. Speech settings use this to skip parts.
