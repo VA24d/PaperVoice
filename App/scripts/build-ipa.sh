@@ -59,6 +59,12 @@ fi
 echo "==> Packaging Payload into PaperVoice.ipa..."
 mkdir -p "$BUILD_DIR/Payload"
 cp -R "$APP_IN_ARCHIVE" "$BUILD_DIR/Payload/PaperVoice.app"
+# Release builds stamp their version (the IPA is unsigned, so editing Info.plist is safe).
+if [[ -n "${APP_VERSION:-}" ]]; then
+  PLIST="$BUILD_DIR/Payload/PaperVoice.app/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$PLIST"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${APP_BUILD:-1}" "$PLIST"
+fi
 (cd "$BUILD_DIR" && zip -qry "$IPA_PATH" Payload)
 rm -rf "$BUILD_DIR/Payload"
 
