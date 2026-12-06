@@ -128,3 +128,26 @@ func audioTrimEdges() {
     #expect(out.count == 100 + 2 * 40)
     #expect(AudioTrim.trimSilence([Float](repeating: 0, count: 50), sampleRate: sr).isEmpty)
 }
+
+@Suite struct AcronymPhonemeTests {
+    private let letters: [Character: String] = ["L": "ˈɛl", "M": "ˈɛm", "G": "ʤˈi", "P": "pˈi", "T": "tˈi",
+                                                "R": "ˈɑɹ", "A": "ˈA", "I": "ˈI", "F": "ˈɛf", "S": "ˈɛs"]
+
+    @Test func joinsSpelledRunsIntoOneToken() {
+        let (text, tokens) = AcronymPhonemes.join("We train L L Ms and G P T, part II.")
+        #expect(text == "We train LLMs and GPT, part II.")
+        #expect(tokens["LLMs"] == AcronymPhonemes.Token(letters: ["L", "L", "M"], plural: true))
+        #expect(tokens["GPT"] != nil)
+        #expect(tokens["II"] == nil)
+    }
+
+    @Test func mainStressOnlyOnLastLetter() {
+        let llms = AcronymPhonemes.phonemes(for: .init(letters: ["L", "L", "M"], plural: true), letterPhonemes: letters)
+        #expect(llms == "ˌɛlɛlˈɛmz")
+        let gpt = AcronymPhonemes.phonemes(for: .init(letters: ["G", "P", "T"], plural: false), letterPhonemes: letters)
+        #expect(gpt == "ʤˌipitˈi")
+        // "A I" keeps a light stress on the I so the two vowels stay apart.
+        let rlaif = AcronymPhonemes.phonemes(for: .init(letters: ["R", "L", "A", "I", "F"], plural: false), letterPhonemes: letters)
+        #expect(rlaif == "ˌɑɹɛlAˌIˈɛf")
+    }
+}

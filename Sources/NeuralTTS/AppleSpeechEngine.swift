@@ -107,7 +107,7 @@ private actor AppleSpeechWorker {
     func synthesize(_ text: String, voiceID: String, speed: Double) async throws -> SynthesizedAudio {
         try Task.checkCancellation()
 
-        let utterance = AVSpeechUtterance(string: text)
+        let utterance = AVSpeechUtterance(string: AcronymPhonemes.join(text).text)  // "L L M" -> "LLM": Apple reads it as quick letters
         utterance.rate = AppleSpeechEngine.utteranceRate(forSpeed: speed)
 
         if !voiceID.isEmpty, let matched = AVSpeechSynthesisVoice(identifier: voiceID) {

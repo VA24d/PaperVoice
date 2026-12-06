@@ -46,6 +46,11 @@ public final class KokoroEngine: SpeechEngine {
         Self.englishVoices
     }
 
+    /// Phonemes Kokoro would speak for `text` (after the lexicon). For diagnosing pronunciation.
+    public func phonemes(for text: String) async throws -> String {
+        try await worker.phonemes(for: lexicon.apply(to: text))
+    }
+
     public func synthesize(_ text: String, voiceID: String, speed: Double) async throws -> SynthesizedAudio {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -173,7 +178,7 @@ private actor KokoroWorker {
         lexicon: Lexicon
     ) async throws -> SynthesizedAudio {
         let mgr = try await ensureLoadedManager()
-        let rewritten = lexicon.apply(to: text)
+        let rewritten = try await prepareAcronyms(in: lexicon.apply(to: text), manager: mgr)
         let chunks = TextChunker.split(rewritten, maxCharacters: Self.maxChunkCharacters)
         let sampleRate = Double(KokoroAneConstants.sampleRate)
 
@@ -201,6 +206,42 @@ private actor KokoroWorker {
         }
 
         return SynthesizedAudio(samples: combined, sampleRate: sampleRate)
+    }
+
+    func phonemes(for text: String) async throws -> String {
+        let mgr = try await ensureLoadedManager()
+        let prepared = try await prepareAcronyms(in: text, manager: mgr)
+        return try await mgr.englishPhonemes(for: prepared)
+    }
+
+    // MARK: Acronyms
+
+    private var letterPhonemes: [Character: String] = [:]
+    private var acronymLexicon: [String: String] = [:]
+    static let acronymStyle: AcronymPhonemes.Style =
+        ProcessInfo.processInfo.environment["PAPERVOICE_ACRONYM_STYLE"] == "all" ? .secondaryOnAll : .secondaryOnFirst
+
+    /// Joins spelled letter runs ("L L Ms") into one token and registers a quick pronunciation for
+    /// it, so Kokoro says "LLMs" as one word instead of three stressed letters.
+    private func prepareAcronyms(in text: String, manager mgr: KokoroAneManager) async throws -> String {
+        if ProcessInfo.processInfo.environment["PAPERVOICE_ACRONYM_STYLE"] == "off" { return text }
+        let (joined, tokens) = AcronymPhonemes.join(text)
+        guard !tokens.isEmpty else { return text }
+        if letterPhonemes.isEmpty {
+            for scalar in UnicodeScalar("A").value...UnicodeScalar("Z").value {
+                let letter = Character(UnicodeScalar(scalar)!)
+                letterPhonemes[letter] = try await mgr.englishPhonemes(for: String(letter))
+            }
+        }
+        var added = false
+        for (token, info) in tokens where acronymLexicon[token] == nil {
+            guard let ph = AcronymPhonemes.phonemes(for: info, letterPhonemes: letterPhonemes,
+                                                    style: Self.acronymStyle) else { continue }
+            acronymLexicon[token] = ph
+            added = true
+        }
+        if added { await mgr.setEnglishCustomLexicon(acronymLexicon) }
+        return joined
     }
 
     private func updateProgress(_ value: Double) {
