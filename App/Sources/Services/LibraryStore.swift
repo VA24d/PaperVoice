@@ -302,13 +302,13 @@ final class LibraryStore {
                 }
             case .pdf:
                 do {
-                    let paper = try await processStagedPDF(
+                    let (paper, updatedExisting) = try await processStagedPDF(
                         stagedURL: job.stagedURL,
                         fileName: job.originalFileName,
                         queueItemID: job.queueItemID
                     )
                     updateQueueItem(job.queueItemID, status: .succeeded(paperID: paper.id, title: paper.title))
-                    topicService.paperImported(paper.id)
+                    if !updatedExisting { topicService.paperImported(paper.id) }
                     anySucceeded = true
                 } catch {
                     updateQueueItem(job.queueItemID, status: .failed(Self.importErrorMessage(error)))
@@ -330,7 +330,10 @@ final class LibraryStore {
         }
     }
 
-    private func processStagedPDF(stagedURL: URL, fileName: String, queueItemID: UUID) async throws -> Paper {
+    /// Imports a staged PDF. When the library already holds a PDF paper with the same title (a newer
+    /// build of a draft, sent again), that paper is updated in place: same id, shelf, topics and
+    /// annotations, with the new original.pdf and content. Returns the paper and whether it was an update.
+    private func processStagedPDF(stagedURL: URL, fileName: String, queueItemID: UUID) async throws -> (Paper, Bool) {
         let paperID = UUID()
         let paperDir = paperDirectory(for: paperID)
         let imgDir = paperDir.appendingPathComponent("img", isDirectory: true)
@@ -361,13 +364,18 @@ final class LibraryStore {
             updateQueueItem(queueItemID, status: .inProgress(.saving))
             activeImport?.phase = .saving
 
+            if let existing = paperToUpdate(matching: importedPaper) {
+                let updated = try replaceContents(of: existing, with: importedPaper, from: paperDir)
+                return (updated, true)
+            }
+
             importedPaper.id = paperID
             try Self.writePaper(importedPaper, to: paperDir)
 
             tombstones.removeAll { $0.id == paperID }
             papers.insert(importedPaper, at: 0)
             saveMetadata()
-            return importedPaper
+            return (importedPaper, false)
         } catch {
             try? FileManager.default.removeItem(at: paperDir)
             throw error
@@ -390,13 +398,18 @@ final class LibraryStore {
             try FileManager.default.copyItem(at: stagedURL, to: destinationEPUB)
 
             var importedPaper = try await Self.importWithEPUB(epubURL: destinationEPUB, assetsDir: paperDir)
+            if let existing = paperToUpdate(matching: importedPaper) {
+                let updated = try replaceContents(of: existing, with: importedPaper, from: paperDir)
+                return (updated, true)
+            }
+
             importedPaper.id = paperID
             try Self.writePaper(importedPaper, to: paperDir)
 
             tombstones.removeAll { $0.id == paperID }
             papers.insert(importedPaper, at: 0)
             saveMetadata()
-            return importedPaper
+            return (importedPaper, false)
         } catch {
             try? FileManager.default.removeItem(at: paperDir)
             throw error
@@ -482,6 +495,50 @@ final class LibraryStore {
 
         saveMetadata()
         return paper
+    }
+
+    /// A PDF paper already in the library with the same title as `imported`. Short or generic titles
+    /// never match, so two different papers called "Untitled" stay separate.
+    private func paperToUpdate(matching imported: Paper) -> Paper? {
+        let key = Self.titleMatchKey(imported.title)
+        guard key.count >= 12 else { return nil }
+        return papers.first { paper in
+            paper.source != .epub
+                && Self.titleMatchKey(paper.title) == key
+                && FileManager.default.fileExists(atPath: originalPDFURL(for: paper.id).path)
+        }
+    }
+
+    nonisolated static func titleMatchKey(_ title: String) -> String {
+        title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
+            .map(String.init).joined()
+    }
+
+    /// Moves a fresh import from `stagingDir` into `existing`'s folder, keeping its id, import date,
+    /// shelf and topics. Highlights and notes stay; their anchors re-attach by text. Playback restarts.
+    private func replaceContents(of existing: Paper, with imported: Paper, from stagingDir: URL) throws -> Paper {
+        let fm = FileManager.default
+        let paperDir = paperDirectory(for: existing.id)
+        var updated = imported
+        updated.id = existing.id
+        updated.importedAt = existing.importedAt
+        updated.shelfOverride = existing.shelfOverride
+        updated.topics = existing.topics
+
+        try Self.replaceAssetsAndWritePaper(updated, from: stagingDir, to: paperDir)
+        let newPDF = stagingDir.appendingPathComponent("original.pdf")
+        let oldPDF = originalPDFURL(for: existing.id)
+        _ = try fm.replaceItemAt(oldPDF, withItemAt: newPDF)
+        try? fm.removeItem(at: stagingDir)
+
+        if let idx = papers.firstIndex(where: { $0.id == existing.id }) {
+            papers[idx] = updated
+        }
+        progressByPaperID.removeValue(forKey: existing.id)
+        utteranceCountByPaperID.removeValue(forKey: existing.id)
+        saveMetadata()
+        return updated
     }
 
     func reimport(paper: Paper, using source: ImportSource) async {
