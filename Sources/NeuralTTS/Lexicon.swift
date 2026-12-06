@@ -60,6 +60,8 @@ public struct Lexicon: Sendable, Equatable {
     public static let `default` = Lexicon(entries: [
         Entry(pattern: "arXiv", replacement: "archive", caseSensitive: false),
         Entry(pattern: "CVE", replacement: "C V E", caseSensitive: true),
+        Entry(pattern: "Qwen", replacement: "Kwen", caseSensitive: false),
+        Entry(pattern: "LLaMA", replacement: "Llama", caseSensitive: false),
         Entry(pattern: "GitHub", replacement: "Git Hub", caseSensitive: false),
         Entry(pattern: "BibTeX", replacement: "bib tech", caseSensitive: false),
         Entry(pattern: "LaTeX", replacement: "lay tech", caseSensitive: false),
