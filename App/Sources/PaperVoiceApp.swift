@@ -22,7 +22,8 @@ struct PaperVoiceApp: App {
             )
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
-                    libraryStore.importFromDropFolder()
+                    GeminiSettings.shared.importKeyFileIfPresent()
+            libraryStore.importFromDropFolder()
             libraryStore.topicService.backfillMissing()
             #if DEBUG && targetEnvironment(simulator)
             if UserDefaults.standard.bool(forKey: "resortTopics") { libraryStore.topicService.resortAll() }
@@ -73,6 +74,7 @@ struct PaperVoiceApp: App {
         Task {
             await engineManager.refreshStates()
             await syncService.syncIfConfigured(libraryStore: libraryStore)
+            GeminiSettings.shared.importKeyFileIfPresent()
             libraryStore.importFromDropFolder()
             #if DEBUG && targetEnvironment(simulator)
             // Simulator testing: `simctl launch <dev> local.papervoice.app -importPaths a.pdf:b.pdf`

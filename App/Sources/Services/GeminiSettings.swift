@@ -75,6 +75,21 @@ final class GeminiSettings {
         return true
     }
 
+    /// Moves a key dropped into the Import folder as `gemini.key` (for example copied from a Mac with
+    /// `devicectl device copy to`) into the Keychain, turns Gemini on, and deletes the file.
+    /// An optional second line names the model to use.
+    func importKeyFileIfPresent() {
+        let url = LibraryStore.importFolderURL.appendingPathComponent("gemini.key")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+        try? FileManager.default.removeItem(at: url)
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let key = lines.first, !key.isEmpty, saveKey(key) else { return }
+        if lines.count > 1, !lines[1].isEmpty {
+            selectedModelID = lines[1]
+        }
+        engine = .gemini
+    }
+
     func removeKey() {
         keychain.delete()
         hasKey = false
