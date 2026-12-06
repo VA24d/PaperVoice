@@ -47,6 +47,8 @@ targets:
       - package: PaperCore
         product: PaperQA
       - package: PaperCore
+        product: GeminiClient
+      - package: PaperCore
         product: Annotations
       - package: SwiftMath
         product: SwiftMath

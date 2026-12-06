@@ -1,0 +1,95 @@
+import Foundation
+
+/// Talks to the Gemini REST API. Inject a `URLSession` (with a mock `URLProtocol`) for tests.
+public struct GeminiClient: Sendable {
+    public let apiKey: String
+    public let builder: GeminiRequestBuilder
+    private let session: URLSession
+
+    public init(apiKey: String, session: URLSession = .shared, builder: GeminiRequestBuilder = .init()) {
+        self.apiKey = apiKey
+        self.session = session
+        self.builder = builder
+    }
+
+    /// Lists chat-capable Gemini models, newest first. Doubles as the "Test key" call.
+    public func listModels() async throws -> [GeminiModelInfo] {
+        guard !apiKey.isEmpty else { throw GeminiError.missingKey }
+        var all: [GeminiModelInfo] = []
+        var token: String?
+        for _ in 0..<5 {
+            let req = builder.listModelsRequest(apiKey: apiKey, pageToken: token)
+            let (data, response) = try await perform { try await session.data(for: req) }
+            try Self.check(response: response, body: data)
+            let page: (models: [GeminiModelInfo], nextPageToken: String?)
+            do { page = try GeminiModelCatalog.parse(data) } catch { throw GeminiError.malformed("model list") }
+            all += page.models
+            guard let next = page.nextPageToken else { break }
+            token = next
+        }
+        return GeminiModelCatalog.sorted(all)
+    }
+
+    /// Streams the answer; yields the accumulated state after every event.
+    public func streamAnswer(
+        modelID: String,
+        instructions: String,
+        contents: [GeminiContent],
+        webSearch: Bool
+    ) -> AsyncThrowingStream<GeminiAnswerAccumulator, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    guard !apiKey.isEmpty else { throw GeminiError.missingKey }
+                    let req = try builder.streamRequest(
+                        apiKey: apiKey, modelID: modelID, instructions: instructions,
+                        contents: contents, webSearch: webSearch
+                    )
+                    let (bytes, response) = try await perform { try await session.bytes(for: req) }
+                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                        var body = Data()
+                        for try await b in bytes { body.append(b); if body.count > 8_192 { break } }
+                        throw GeminiError.from(status: http.statusCode, body: body)
+                    }
+                    var parser = GeminiSSEParser()
+                    var acc = GeminiAnswerAccumulator()
+                    for try await line in bytes.lines {
+                        try Task.checkCancellation()
+                        if let update = try parser.feed(line: line) {
+                            acc.apply(update)
+                            continuation.yield(acc)
+                        }
+                    }
+                    if let update = try parser.finish() {
+                        acc.apply(update)
+                        continuation.yield(acc)
+                    }
+                    try acc.validate()
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish(throwing: CancellationError())
+                } catch let e as URLError where e.code == .cancelled {
+                    continuation.finish(throwing: CancellationError())
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func perform<T>(_ op: () async throws -> T) async throws -> T {
+        do {
+            return try await op()
+        } catch let e as URLError {
+            if let mapped = GeminiError.from(urlError: e) { throw mapped }
+            throw e
+        }
+    }
+
+    private static func check(response: URLResponse, body: Data) throws {
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw GeminiError.from(status: http.statusCode, body: body)
+        }
+    }
+}

@@ -1,3 +1,4 @@
+import GeminiClient
 import PaperModel
 import PaperQA
 import SwiftUI
@@ -15,6 +16,8 @@ struct AskView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draftQuestion: String = ""
     @FocusState private var isInputFocused: Bool
+    @State private var showEngineSettings = false
+    private var settings: GeminiSettings { GeminiSettings.shared }
 
     var body: some View {
         Group {
@@ -49,6 +52,18 @@ struct AskView: View {
         }
         .onDisappear {
             qaService.stopSpeaking(resumePaperIfNeeded: true)
+            // Closing the panel cancels an in-flight Gemini request (and its network stream).
+            if qaService.isGenerating { qaService.stopGenerating() }
+        }
+        .sheet(isPresented: $showEngineSettings) {
+            NavigationStack {
+                AIModelSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showEngineSettings = false }
+                        }
+                    }
+            }
         }
     }
 
@@ -79,7 +94,7 @@ struct AskView: View {
 
     private var panelBody: some View {
         VStack(spacing: 0) {
-            if let unavailable = qaService.availabilityState.reasonText {
+            if let unavailable = qaService.availabilityState.reasonText, !settings.isGeminiActive {
                 availabilityBanner(reason: unavailable)
             }
 
@@ -255,7 +270,9 @@ struct AskView: View {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("Searching paper & thinking…")
+                            Text(message.engineLabel != nil
+                                 ? (settings.webSearch ? "Reading paper & searching the web…" : "Reading paper & thinking…")
+                                 : "Searching paper & thinking…")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -281,6 +298,25 @@ struct AskView: View {
                         let citedSources = resolvedCitationChips(for: message)
                         if !citedSources.isEmpty {
                             citationChipsView(citedSources)
+                        }
+                        if !message.webSources.isEmpty {
+                            webSourcesView(message.webSources)
+                        }
+                        if message.offersOnDeviceRetry {
+                            Button {
+                                qaService.retryOnDevice()
+                            } label: {
+                                Label("Use on-device instead", systemImage: "iphone")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            Button("Gemini settings") { showEngineSettings = true }
+                                .font(.caption)
+                        }
+                        if let label = message.engineLabel, !message.offersOnDeviceRetry {
+                            Text("Answered by \(label)")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
                         }
 
                         if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -351,6 +387,66 @@ struct AskView: View {
         return []
     }
 
+    private func webSourcesView(_ sources: [WebSource]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Web")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(sources) { source in
+                        if let url = source.url {
+                            Link(destination: url) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "globe")
+                                    Text(source.title)
+                                        .lineLimit(1)
+                                }
+                                .font(.caption)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color(.tertiarySystemBackground)))
+                                .overlay(Capsule().stroke(Color.secondary.opacity(0.3), lineWidth: 1))
+                            }
+                            .accessibilityLabel("Open web source \(source.title)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var engineBar: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Picker("Answer engine", selection: Bindable(settings).engine) {
+                    ForEach(AnswerEngine.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                if settings.engine == .gemini {
+                    Toggle("Search the web", isOn: Bindable(settings).webSearch)
+                }
+                Divider()
+                Button("AI model settings…", systemImage: "gearshape") { showEngineSettings = true }
+            } label: {
+                Label(
+                    settings.engine == .gemini
+                        ? settings.resolvedModel.displayName + (settings.webSearch ? " · Web" : "")
+                        : "On-device",
+                    systemImage: settings.engine == .gemini ? "sparkles" : "iphone"
+                )
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+            }
+            if settings.engine == .gemini && !settings.hasKey {
+                Text("Add an API key")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Spacer()
+        }
+    }
+
     private func citationChipsView(_ sources: [CitationSource]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
@@ -390,6 +486,7 @@ struct AskView: View {
 
     private var composerArea: some View {
         VStack(alignment: .leading, spacing: 8) {
+            engineBar
             if let seededBlock {
                 HStack(spacing: 8) {
                     Image(systemName: "scope")

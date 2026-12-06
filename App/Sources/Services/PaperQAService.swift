@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import GeminiClient
 import NeuralTTS
 import Observation
 import PaperModel
@@ -23,13 +24,19 @@ struct QAMessage: Codable, Identifiable, Equatable, Sendable {
     var isExtractiveFallback: Bool
     var unavailableReason: String?
     var pinnedBlockLabel: String?
+    /// Web pages used by Gemini's Google Search grounding.
+    var webSources: [WebSource] = []
+    /// Set on Gemini failures so the UI can offer "Use on-device instead".
+    var offersOnDeviceRetry: Bool = false
+    /// e.g. "Gemini 2.5 Flash"; nil for on-device answers.
+    var engineLabel: String?
     let createdAt: Date
 
     // Runtime-only streaming state; omitted from persistence.
     var isStreaming: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, sources, isExtractiveFallback, unavailableReason, pinnedBlockLabel, createdAt
+        case id, role, text, sources, isExtractiveFallback, unavailableReason, pinnedBlockLabel, webSources, offersOnDeviceRetry, engineLabel, createdAt
     }
 
     init(
@@ -40,6 +47,9 @@ struct QAMessage: Codable, Identifiable, Equatable, Sendable {
         isExtractiveFallback: Bool = false,
         unavailableReason: String? = nil,
         pinnedBlockLabel: String? = nil,
+        webSources: [WebSource] = [],
+        offersOnDeviceRetry: Bool = false,
+        engineLabel: String? = nil,
         createdAt: Date = .now,
         isStreaming: Bool = false
     ) {
@@ -50,6 +60,9 @@ struct QAMessage: Codable, Identifiable, Equatable, Sendable {
         self.isExtractiveFallback = isExtractiveFallback
         self.unavailableReason = unavailableReason
         self.pinnedBlockLabel = pinnedBlockLabel
+        self.webSources = webSources
+        self.offersOnDeviceRetry = offersOnDeviceRetry
+        self.engineLabel = engineLabel
         self.createdAt = createdAt
         self.isStreaming = isStreaming
     }
@@ -63,6 +76,9 @@ struct QAMessage: Codable, Identifiable, Equatable, Sendable {
         isExtractiveFallback = try c.decodeIfPresent(Bool.self, forKey: .isExtractiveFallback) ?? false
         unavailableReason = try c.decodeIfPresent(String.self, forKey: .unavailableReason)
         pinnedBlockLabel = try c.decodeIfPresent(String.self, forKey: .pinnedBlockLabel)
+        webSources = try c.decodeIfPresent([WebSource].self, forKey: .webSources) ?? []
+        offersOnDeviceRetry = try c.decodeIfPresent(Bool.self, forKey: .offersOnDeviceRetry) ?? false
+        engineLabel = try c.decodeIfPresent(String.self, forKey: .engineLabel)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? .now
         isStreaming = false
     }
@@ -108,6 +124,9 @@ final class PaperQAService {
     private let qaFileURL: URL
     private let retriever: Retriever
     private var generationTask: Task<Void, Never>?
+    /// Whole-paper passages for Gemini, chunked lazily (larger than the on-device BM25 chunks).
+    @ObservationIgnored private lazy var geminiChunks: [PaperChunk] = GeminiContextBuilder.chunker.chunk(paper: paper)
+    @ObservationIgnored private var lastQuestion: (text: String, pinned: Block?)?
 
     // Dedicated audio player for Q&A answers so paper playback position is untouched.
     private let answerAudioEngine = AVAudioEngine()
@@ -158,7 +177,7 @@ final class PaperQAService {
 
     // MARK: - Question Answering
 
-    func ask(question rawQuestion: String, pinnedBlock: Block? = nil) {
+    func ask(question rawQuestion: String, pinnedBlock: Block? = nil, forceOnDevice: Bool = false) {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
 
@@ -185,8 +204,23 @@ final class PaperQAService {
         isGenerating = true
         persistHistory()
 
-        let historyTurns = buildHistoryTurns(excludingLastCount: 2)
+        lastQuestion = (question, pinnedBlock)
+        let historyTurns = buildHistoryTurns(excludingLastCount: 2, limit: GeminiSettings.shared.isGeminiActive && !forceOnDevice ? 4 : 2)
         let retrieved = retrieveExcerpts(for: question, pinnedBlockID: pinnedBlock?.id)
+
+        let settings = GeminiSettings.shared
+        if settings.engine == .gemini && !forceOnDevice {
+            generationTask = Task { [weak self] in
+                guard let self else { return }
+                await self.runGeminiGeneration(
+                    assistantMessageID: assistantID,
+                    question: question,
+                    history: historyTurns,
+                    pinnedBlockID: pinnedBlock?.id
+                )
+            }
+            return
+        }
 
         generationTask = Task { [weak self] in
             guard let self else { return }
@@ -200,11 +234,27 @@ final class PaperQAService {
         }
     }
 
+    /// Re-asks the last failed question with the on-device model (one time; the engine setting is unchanged).
+    func retryOnDevice() {
+        guard let last = lastQuestion else { return }
+        stopGenerating()
+        // Drop the failed Gemini exchange so the retry does not duplicate it.
+        if messages.last?.role == .assistant, messages.last?.offersOnDeviceRetry == true {
+            messages.removeLast()
+            if messages.last?.role == .user { messages.removeLast() }
+        }
+        ask(question: last.text, pinnedBlock: last.pinned, forceOnDevice: true)
+    }
+
     func stopGenerating() {
         generationTask?.cancel()
         generationTask = nil
         if let idx = messages.lastIndex(where: { $0.isStreaming }) {
             messages[idx].isStreaming = false
+            if messages[idx].engineLabel != nil {
+                // Gemini holds every passage as a candidate source while streaming; keep only the cited ones.
+                messages[idx].sources = CitationParser.extractCitations(from: messages[idx].text, sources: messages[idx].sources)
+            }
             if messages[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 messages.remove(at: idx)
             }
@@ -220,8 +270,8 @@ final class PaperQAService {
         try? FileManager.default.removeItem(at: qaFileURL)
     }
 
-    private func retrieveExcerpts(for question: String, pinnedBlockID: String?) -> [RetrievalResult] {
-        var results = retriever.retrieve(query: question, topK: 8, pinnedBlockID: pinnedBlockID)
+    private func retrieveExcerpts(for question: String, pinnedBlockID: String?, topK: Int = 8) -> [RetrievalResult] {
+        var results = retriever.retrieve(query: question, topK: topK, pinnedBlockID: pinnedBlockID)
 
         // For broad overview starter questions, supplement with abstract/intro/conclusion or equations
         // only when BM25 found fewer than 3 chunks, so out-of-scope queries stay empty.
@@ -389,6 +439,85 @@ final class PaperQAService {
         #endif
     }
 
+    // MARK: - Gemini
+
+    private func runGeminiGeneration(
+        assistantMessageID: UUID,
+        question: String,
+        history: [QAHistoryTurn],
+        pinnedBlockID: String?
+    ) async {
+        defer {
+            isGenerating = false
+            generationTask = nil
+            persistHistory()
+        }
+        let settings = GeminiSettings.shared
+        let model = settings.resolvedModel
+        let label = settings.webSearch ? "\(model.displayName) + Web" : model.displayName
+
+        func fail(_ error: GeminiError) {
+            guard let idx = messages.firstIndex(where: { $0.id == assistantMessageID }) else { return }
+            messages[idx].text = error.friendlyMessage
+            messages[idx].sources = []
+            messages[idx].webSources = []
+            messages[idx].unavailableReason = error.friendlyMessage
+            messages[idx].offersOnDeviceRetry = error.offersOnDeviceFallback
+            messages[idx].engineLabel = label
+            messages[idx].isStreaming = false
+        }
+
+        guard let key = settings.apiKey else { fail(.missingKey); return }
+
+        let plan = GeminiContextBuilder(
+            characterBudget: GeminiModelCatalog.contextCharacterBudget(inputTokenLimit: model.inputTokenLimit),
+            webSearch: settings.webSearch
+        ).plan(
+            paper: paper,
+            chunks: geminiChunks,
+            question: question,
+            history: history,
+            pinnedBlockID: pinnedBlockID,
+            fallbackResults: { [self] in retrieveExcerpts(for: question, pinnedBlockID: pinnedBlockID, topK: 60) }
+        )
+
+        if let idx = messages.firstIndex(where: { $0.id == assistantMessageID }) {
+            messages[idx].sources = plan.citations
+            messages[idx].engineLabel = label
+        }
+
+        let client = GeminiClient(apiKey: key)
+        var latest = GeminiAnswerAccumulator()
+        do {
+            for try await acc in client.streamAnswer(
+                modelID: model.id, instructions: plan.instructions, contents: plan.contents, webSearch: settings.webSearch
+            ) {
+                if Task.isCancelled { return }
+                latest = acc
+                if let idx = messages.firstIndex(where: { $0.id == assistantMessageID }) {
+                    messages[idx].text = acc.text
+                    messages[idx].webSources = acc.webSources
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch let e as GeminiError {
+            fail(e)
+            return
+        } catch {
+            fail(.http(status: 0, message: error.localizedDescription))
+            return
+        }
+
+        guard !Task.isCancelled, let idx = messages.firstIndex(where: { $0.id == assistantMessageID }) else { return }
+        let finalText = latest.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        messages[idx].text = finalText
+        // Keep only cited passages so qa.json stays small even though every passage was sendable.
+        messages[idx].sources = GeminiContextBuilder.citedSources(in: finalText, from: plan.citations)
+        messages[idx].webSources = latest.webSources
+        messages[idx].isStreaming = false
+    }
+
     private func makeExtractiveFallback(
         reason: String,
         results: [RetrievalResult],
@@ -439,7 +568,7 @@ final class PaperQAService {
         messages[idx].isStreaming = isStreaming
     }
 
-    private func buildHistoryTurns(excludingLastCount: Int) -> [QAHistoryTurn] {
+    private func buildHistoryTurns(excludingLastCount: Int, limit: Int = 2) -> [QAHistoryTurn] {
         let validCount = max(0, messages.count - excludingLastCount)
         let prefix = messages.prefix(validCount)
         var turns: [QAHistoryTurn] = []
@@ -452,13 +581,14 @@ final class PaperQAService {
             case .assistant:
                 if let q = pendingQuestion,
                    !msg.isExtractiveFallback,
+                   !msg.offersOnDeviceRetry,
                    !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     turns.append(QAHistoryTurn(question: q, answer: msg.text))
                 }
                 pendingQuestion = nil
             }
         }
-        return Array(turns.suffix(2))
+        return Array(turns.suffix(limit))
     }
 
     private static func isContextWindowOverflow(_ error: Error) -> Bool {
@@ -565,7 +695,7 @@ final class PaperQAService {
             }
         }
 
-        let cleaned = CitationParser.stripCitationsForSpeech(message.text, sourceCount: message.sources.count)
+        let cleaned = CitationParser.stripCitationsForSpeech(message.text, sourceCount: message.sources.map(\.index).max() ?? 0)
         let normalized = TextNormalizer.normalize(cleaned)
         let sentences = Self.splitIntoSpeakableSegments(normalized)
         guard !sentences.isEmpty else {

@@ -15,6 +15,7 @@ struct SettingsView: View {
         Form {
             voiceEngineSection
             speechRulesSection
+            questionsSection
             syncSection
             readerAppearanceSection
         }
@@ -58,25 +59,32 @@ struct SettingsView: View {
 
     // MARK: - Sections
 
+    @ViewBuilder
     private var voiceEngineSection: some View {
         Section {
-            Picker("Engine", selection: $engineManager.selectedEngineChoice) {
-                ForEach(VoiceEngineChoice.allCases) { choice in
-                    Text(choice.displayName).tag(choice)
-                }
-            }
-
-            if engineManager.selectedEngineChoice == .kokoro {
-                kokoroStatusRow
-            }
-
-            if !engineManager.availableVoices.isEmpty {
-                Picker("Voice", selection: $engineManager.selectedVoiceID) {
-                    ForEach(engineManager.availableVoices) { voice in
-                        Text("\(voice.name) (\(voice.quality))")
-                            .tag(voice.id)
+            Picker("Voice", selection: voiceSelection) {
+                ForEach([VoiceEngineChoice.kokoro, .pocket, .apple]) { choice in
+                    let list = engineManager.voices(for: choice)
+                    if !list.isEmpty {
+                        Section(choice.displayName) {
+                            ForEach(list) { voice in
+                                Text(voice.name).tag("\(choice.rawValue)|\(voice.id)")
+                            }
+                        }
                     }
                 }
+            }
+            .pickerStyle(.menu)
+
+            Button {
+                engineManager.previewVoice()
+            } label: {
+                let busy = engineManager.isSynthesizingPreview || engineManager.isPreviewingVoice
+                Label(busy ? "Stop Preview" : "Preview Voice",
+                      systemImage: busy ? "stop.fill" : "play.fill")
+            }
+            if let err = engineManager.previewError {
+                Text(err).font(.caption).foregroundStyle(.red)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -92,41 +100,61 @@ struct SettingsView: View {
         } header: {
             Text("Voice & Playback")
         } footer: {
-            Text("Kokoro runs on-device after its model is downloaded. Apple System voices are always available as a fallback.")
+            Text("Neural voices run on-device after their model is downloaded. Apple System voices are always available as a fallback.")
+        }
+
+        Section {
+            modelRow(.kokoro)
+            modelRow(.pocket)
+        } header: {
+            Text("Neural Voice Models")
+        } footer: {
+            Text("Pocket TTS is experimental and uses more memory than Kokoro. If a model is missing, playback falls back to Kokoro, then to the Apple voice.")
         }
     }
 
-    @ViewBuilder
-    private var kokoroStatusRow: some View {
-        switch engineManager.kokoroState {
-        case .ready:
-            HStack {
-                Label("Kokoro Model Ready", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Spacer()
+    private var voiceSelection: Binding<String> {
+        Binding(
+            get: {
+                let choice = engineManager.selectedEngineChoice
+                return "\(choice.rawValue)|\(engineManager.selectedVoiceID(for: choice))"
+            },
+            set: { tag in
+                let parts = tag.split(separator: "|", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let choice = VoiceEngineChoice(rawValue: parts[0]) else { return }
+                engineManager.selectVoice(engine: choice, voiceID: parts[1])
             }
+        )
+    }
+
+    @ViewBuilder
+    private func modelRow(_ choice: VoiceEngineChoice) -> some View {
+        let name = choice == .pocket ? "Pocket TTS" : "Kokoro"
+        let size = engineManager.estimatedDownloadSize(for: choice) ?? ""
+        switch engineManager.state(for: choice) {
+        case .ready:
+            Label("\(name) Model Ready", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
         case .notInstalled:
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("Kokoro Model Not Downloaded", systemImage: "arrow.down.circle")
+                    Label("\(name) (\(size))", systemImage: "arrow.down.circle")
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Download") {
-                        Task { await engineManager.downloadKokoroModel() }
+                        Task { await engineManager.downloadModel(for: choice) }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                 }
-                if let err = engineManager.downloadError {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                if let err = engineManager.downloadError(for: choice) {
+                    Text(err).font(.caption).foregroundStyle(.red)
                 }
             }
         case .downloading(let progress):
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Downloading Kokoro Model…")
+                    Text("Downloading \(name)…")
                     Spacer()
                     Text("\(Int(progress * 100))%")
                         .monospacedDigit()
@@ -136,10 +164,30 @@ struct SettingsView: View {
                 ProgressView(value: progress)
             }
         case .unavailable(let reason):
-            Label("Kokoro Unavailable: \(reason)", systemImage: "exclamationmark.triangle")
+            Label("\(name) Unavailable: \(reason)", systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(.orange)
         }
+    }
+
+    private var questionsSection: some View {
+        Section {
+            NavigationLink {
+                AIModelSettingsView()
+            } label: {
+                LabeledContent("Answer Engine", value: answerEngineSummary)
+            }
+        } header: {
+            Text("Ask About This Paper")
+        } footer: {
+            Text("On-device answers stay on this device. Gemini can read the whole paper and search the web, and sends the paper's text to Google.")
+        }
+    }
+
+    private var answerEngineSummary: String {
+        let settings = GeminiSettings.shared
+        guard settings.isGeminiActive else { return AnswerEngine.onDevice.title }
+        return settings.webSearch ? "Gemini + Web" : "Gemini"
     }
 
     private var speechRulesSection: some View {
