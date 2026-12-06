@@ -98,7 +98,7 @@ public final class PocketEngine: SpeechEngine {
             if pronounceableAcronyms.contains(word) {
                 continue
             }
-            let spaced = word.map(String.init).joined(separator: " ") + (hasPlural ? "'s" : "")
+            let spaced = word.map(String.init).joined(separator: " ") + (hasPlural ? "s" : "")
             ns.replaceCharacters(in: match.range, with: spaced)
         }
         return ns as String

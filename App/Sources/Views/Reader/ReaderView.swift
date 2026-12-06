@@ -1773,6 +1773,13 @@ struct ReaderView: View {
     private var fallbackBanner: some View {
         let choice: VoiceEngineChoice = engineManager.selectedEngineChoice == .pocket ? .pocket : .kokoro
         let engineState = engineManager.state(for: choice)
+        // Pocket falls back to Kokoro when Kokoro is installed, otherwise to the Apple voice.
+        let fallbackLabel: String = {
+            if choice == .pocket, case .ready = engineManager.kokoroState {
+                return "Kokoro voice"
+            }
+            return engineManager.appleFallbackVoiceLabel
+        }()
         return HStack(alignment: .center, spacing: 12) {
             Image(systemName: "waveform.badge.exclamationmark")
                 .font(.title3)
@@ -1781,7 +1788,7 @@ struct ReaderView: View {
             VStack(alignment: .leading, spacing: 4) {
                 switch engineState {
                 case .notInstalled:
-                    Text("Using \(engineManager.appleFallbackVoiceLabel)")
+                    Text("Using \(fallbackLabel)")
                         .font(.subheadline.weight(.semibold))
                     Text("Download the \(choice.shortName) voice for natural offline reading.")
                         .font(.caption)
@@ -1791,7 +1798,7 @@ struct ReaderView: View {
                         .font(.subheadline.weight(.semibold))
                     ProgressView(value: progress)
                 case .unavailable(let reason):
-                    Text("Using \(engineManager.appleFallbackVoiceLabel)")
+                    Text("Using \(fallbackLabel)")
                         .font(.subheadline.weight(.semibold))
                     Text(reason)
                         .font(.caption)

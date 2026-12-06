@@ -169,7 +169,7 @@ func audioTrimEdges() {
     @Test("PocketEngine.prepareText spaces unspaced acronyms but keeps words and Roman numerals")
     func pocketPrepareText() {
         let out = PocketEngine.prepareText("LLMs and GPT beat SAST on Section IV.")
-        #expect(out.contains("L L M's"))
+        #expect(out.contains("L L Ms"))
         #expect(out.contains("G P T"))
         #expect(out.contains("SAST"))
         #expect(out.contains("IV"))
