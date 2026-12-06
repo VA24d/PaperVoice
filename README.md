@@ -72,6 +72,7 @@
 **Highlights and notes**
 * Highlight a sentence, a table row or a whole formula in one or two taps, in five colours
 * Add typed or handwritten notes; Apple Pencil snaps highlights to the text on iPad
+* Reviewing your own draft? Mark a sentence, table row or equation as an issue, then work through the open ones and copy them as a checklist
 * One list of every highlight and note, filterable and exportable as Markdown, with formulas shown as rendered math
 
 **Ask about this paper**
