@@ -31,6 +31,11 @@ enum FurnitureFilter {
         let repeatingTop = fuzzyRepeatingSet(signatures: topSignatures, minPages: minRepeatPages)
         let repeatingBottom = fuzzyRepeatingSet(signatures: bottomSignatures, minPages: minRepeatPages)
 
+        // 1b. Books: chapter-title running headers repeat only within one chapter, far below the 35% threshold.
+        // A short line in the header/footer band that recurs on several pages, always in the same small
+        // size, is furniture. The chapter opener (same words, larger size) is kept.
+        let bandRepeats = shortBandRepeats(pages: pages)
+
         // 2. Filter each page
         let filteredPages = pages.map { page -> ExtractedPage in
             let w = max(page.pageBounds.width, 1)
@@ -74,6 +79,9 @@ enum FurnitureFilter {
                 if relY <= 0.085 && repeatingBottom.contains(norm) {
                     return false
                 }
+                if relY >= 0.89 || relY <= 0.085, let size = bandRepeats[norm], line.fontSize <= size + 0.6 {
+                    return false
+                }
 
                 return true
             }
@@ -84,6 +92,31 @@ enum FurnitureFilter {
         }
 
         return (filteredPages, detectedArxivID)
+    }
+
+    /// Normalized short band lines that recur on >= 4 pages (of a long document), with the largest font
+    /// size that still counts as the running header (the median size of its occurrences).
+    private static func shortBandRepeats(pages: [ExtractedPage]) -> [String: CGFloat] {
+        guard pages.count >= 30 else { return [:] }
+        var sizes: [String: [(page: Int, size: CGFloat)]] = [:]
+        for page in pages {
+            let h = max(page.pageBounds.height, 1)
+            for line in page.lines where !line.isRotated {
+                let relY = line.midY / h
+                guard relY >= 0.89 || relY <= 0.085 else { continue }
+                let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.split(separator: " ").count <= 10, !isLonePageNumber(trimmed) else { continue }
+                let norm = normalizeForRepetition(trimmed)
+                guard norm.count >= 4, norm.contains(where: \.isLetter) else { continue }
+                sizes[norm, default: []].append((page.pageIndex, line.fontSize))
+            }
+        }
+        var result: [String: CGFloat] = [:]
+        for (norm, occ) in sizes where Set(occ.map(\.page)).count >= 4 {
+            let sorted = occ.map(\.size).sorted()
+            result[norm] = sorted[sorted.count / 2]
+        }
+        return result
     }
 
     static func parseArxivStamp(_ text: String) -> String? {

@@ -411,8 +411,10 @@ enum BlockBuilder {
         }
 
         // 2. Walk pages and elements in reading order
+        var lastHeading: LastHeading?
         for page in pages {
             let colMetrics = computeColumnMetrics(elements: page.orderedElements, layout: page.layout, pageWidth: page.pageBounds.width)
+            let headingBodySize = localBodyFontSize(page: page, documentBodySize: bodyFontSize)
             var pendingLines: [ExtractedLine] = []
 
             func flushPendingLines() {
@@ -477,6 +479,16 @@ enum BlockBuilder {
                         continue
                     }
 
+                    // A heading wrapped over several lines ("The Smell" / "of Kerosene:") is one heading.
+                    if pendingLines.isEmpty, let lh = lastHeading, blocks.last?.id == lh.blockID,
+                       canContinueHeading(lh, with: line),
+                       case .heading(let lvl, let num, let text)? = blocks.last?.kind {
+                        let merged = text + " " + line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        blocks[blocks.count - 1].kind = .heading(level: lvl, number: num, text: merged)
+                        lastHeading = LastHeading(blockID: lh.blockID, line: line, text: merged)
+                        continue
+                    }
+
                     // Check for bold/small-caps run-in paragraph heading ("Preference Dataset. Existing VD...")
                     if let runIn = parseRunInHeading(line: line, bodyFontSize: bodyFontSize, currentRole: currentRole) {
                         flushPendingLines()
@@ -503,10 +515,18 @@ enum BlockBuilder {
                     }
 
                     // Check if this line is a standalone heading (and whether it transitions BlockRole)
-                    if let heading = parseHeading(line: line, bodyFontSize: bodyFontSize, currentRole: currentRole) {
+                    if let split = splitNumberedRunInHeading(line: line, bodyFontSize: headingBodySize) {
+                        flushPendingLines()
+                        currentRole = nextRole(forHeading: split.heading.text, number: split.heading.number, currentRole: currentRole)
+                        appendBlock(.heading(level: split.heading.level, number: split.heading.number, text: split.heading.text), role: currentRole, pageIndex: page.pageIndex)
+                        pendingLines.append(split.remainder)
+                        continue
+                    }
+                    if let heading = parseHeading(line: line, bodyFontSize: headingBodySize, currentRole: currentRole) {
                         flushPendingLines()
                         currentRole = nextRole(forHeading: heading.text, number: heading.number, currentRole: currentRole)
                         appendBlock(.heading(level: heading.level, number: heading.number, text: heading.text), role: currentRole, pageIndex: page.pageIndex)
+                        lastHeading = LastHeading(blockID: blocks[blocks.count - 1].id, line: line, text: heading.text)
                         continue
                     }
 
@@ -531,6 +551,7 @@ enum BlockBuilder {
         blocks = resolveCrossReferences(blocks: blocks)
         blocks = restoreSmallCapsNames(blocks: blocks, title: title)
         blocks = repairEarlyBackMatter(blocks: blocks)
+        blocks = dropRepeatedTitleHeadings(blocks: blocks, title: title)
 
         return Paper(
             title: title,
@@ -540,6 +561,127 @@ enum BlockBuilder {
             blocks: blocks,
             footnotes: footnotes
         )
+    }
+
+
+    // MARK: - Heading plausibility and wrapped headings
+
+    struct LastHeading {
+        var blockID: String
+        var line: ExtractedLine
+        var text: String
+    }
+
+    /// Text-only checks shared by every heading rule: rejects OCR/figure debris ("I I", "_ /Pey/Cp"),
+    /// definitions, epigraphs and quotes that start in lower case ("odyssey - n., a long journey ..."),
+    /// and long comma-laden sentences that merely happen to be set in a large font.
+    static func isPlausibleHeadingText(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip a leading section number so "3.2 foo" is judged on its words.
+        var body = t
+        if let r = body.range(of: #"^(?:\d+(?:\.\d+)*\.?|[A-Z]\.\d+|[IVX]+\.)\s+"#, options: .regularExpression) {
+            body.removeSubrange(r)
+        }
+        guard let first = body.unicodeScalars.first,
+              CharacterSet.uppercaseLetters.union(.decimalDigits).union(CharacterSet(charactersIn: "\"'“‘(["))
+                .contains(first) else {
+            return false
+        }
+        // Math and OCR debris: equations, "(2.7-11)" equation references, strings of 1-2 character tokens.
+        if body.contains("=") || body.contains("±") || body.contains("·") { return false }
+        if body.range(of: #"\(\d+(?:\.\d+)*[-–]\d+\)"#, options: .regularExpression) != nil { return false }
+        let letters = body.filter(\.isLetter).count
+        if letters < 3 { return false }
+        let visible = body.filter { !$0.isWhitespace }.count
+        if Double(letters) / Double(max(visible, 1)) < 0.6 { return false }
+        let words = body.split(separator: " ")
+        if !words.contains(where: { $0.filter(\.isLetter).count >= 3 }) { return false }
+        if words.count >= 3 && words.filter({ $0.count <= 2 }).count * 2 > words.count { return false }
+        if words.count >= 8 && (body.contains(", ") || body.contains("; ")) { return false }
+        if body.hasSuffix(",") || body.hasSuffix(";") { return false }
+        return true
+    }
+
+    /// "1.3.2 The Equation of Relative Motion. Before we may apply ..." is a numbered run-in heading:
+    /// the title ends at the first period, the rest of the line starts the paragraph.
+    static func splitNumberedRunInHeading(line: ExtractedLine, bodyFontSize: CGFloat) -> (heading: HeadingMatch, remainder: ExtractedLine)? {
+        let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.spans.count >= 1,
+              let m = matchRegex(#"^(\d+(?:\.\d+)+)\s+([A-Z][^.]{2,80}?)\.\s+(\S.*)$"#, in: t) else { return nil }
+        let title = m[2]
+        guard m[1].split(separator: ".").count >= 3 || line.isBold else { return nil }
+        guard title.split(separator: " ").count <= 12, isPlausibleHeadingText(title) else { return nil }
+        let level = min(3, max(2, m[1].split(separator: ".").count))
+        var rest = line
+        rest.text = m[3]
+        var span = line.spans.last!
+        span.text = m[3]
+        rest.spans = [span]
+        rest.isBold = false
+        return (HeadingMatch(level: level, number: m[1], text: title), rest)
+    }
+
+    /// Whether `line` is the next physical line of the heading `lh` (same page, size, weight, tight leading).
+    static func canContinueHeading(_ lh: LastHeading, with line: ExtractedLine) -> Bool {
+        let prev = lh.line
+        guard line.pageIndex == prev.pageIndex, !line.isRotated, !line.insideGraphic else { return false }
+        guard abs(line.fontSize - prev.fontSize) <= 0.6, line.isBold == prev.isBold else { return false }
+        let t = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t.count <= 100, !isBulletOrOrderedStart(t) else { return false }
+        if t.range(of: #"^\d+(?:\.\d+)*\.?\s"#, options: .regularExpression) != nil { return false }
+        if let last = lh.text.last, ".!?".contains(last) { return false }
+        let gap = max(prev.bounds.minY - line.bounds.maxY, line.bounds.minY - prev.bounds.maxY)
+        guard gap < prev.fontSize * 0.9 else { return false }
+        // Same column: the horizontal extents must overlap.
+        guard line.bounds.maxX > prev.bounds.minX, line.bounds.minX < prev.bounds.maxX else { return false }
+        // A bold run-in paragraph opener ("Vulnerability Data Collection. Tasks in ...") is not a continuation.
+        let spansUniform = line.spans.allSatisfy {
+            $0.isBold == prev.isBold || $0.text.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        guard spansUniform, t.split(separator: " ").count <= 10 else { return false }
+        return lh.text.split(separator: " ").count + t.split(separator: " ").count <= 20
+    }
+
+    /// Dominant font size on one page (by characters), used when it is clearly larger than the document's
+    /// body size: scanned books carry per-page OCR sizes, and a whole page of 12pt body text is not a
+    /// page of headings.
+    static func localBodyFontSize(page: PageProcessedElements, documentBodySize: CGFloat) -> CGFloat {
+        var counts: [CGFloat: Int] = [:]
+        var lines = 0
+        for el in page.orderedElements {
+            guard case .line(let l) = el.kind else { continue }
+            let len = l.text.trimmingCharacters(in: .whitespaces).count
+            guard len >= 15 else { continue }
+            lines += 1
+            counts[(l.fontSize * 2).rounded() / 2, default: 0] += len
+        }
+        guard lines >= 4, let top = counts.max(by: { $0.value < $1.value }) else { return documentBodySize }
+        return max(documentBodySize, top.key)
+    }
+
+    /// Title pages and half-title pages repeat the book title as a heading; keep it once.
+    static func dropRepeatedTitleHeadings(blocks: [Block], title: String) -> [Block] {
+        func norm(_ s: String) -> String {
+            s.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        // Papers legitimately repeat subsection names; only books have title and half-title pages.
+        guard (blocks.compactMap(\.pageIndex).max() ?? 0) >= 40 else { return blocks }
+        let titleKey = norm(title)
+        var seen = Set<String>()
+        var out: [Block] = []
+        for b in blocks {
+            if case .heading(_, _, let text) = b.kind, (b.pageIndex ?? 0) < 12 {
+                let key = norm(text)
+                if key.count >= 6 {
+                    let isFrontTitle = b.pageIndex == 0 && b.role == .front
+                    let echoesTitle = !titleKey.isEmpty && (titleKey.hasPrefix(key) || key.hasPrefix(titleKey))
+                    if !isFrontTitle && (seen.contains(key) || echoesTitle) { continue }
+                    seen.insert(key)
+                }
+            }
+            out.append(b)
+        }
+        return out
     }
 
     // MARK: - Front Matter
@@ -712,6 +854,7 @@ enum BlockBuilder {
         guard headingText.count >= 2, headingText.count <= 100 else { return nil }
         let words = headingText.split(separator: " ")
         guard words.count >= 1, words.count <= 12 else { return nil }
+        guard isPlausibleHeadingText(headingText) else { return nil }
         let lowerHeading = headingText.lowercased()
         let abbrevEndings = ["et al", "e.g", "i.e", "fig", "eq", "sec", "vol", "no", "pp"]
         if abbrevEndings.contains(where: { lowerHeading.hasSuffix($0) }) { return nil }
@@ -737,7 +880,7 @@ enum BlockBuilder {
         return RunInHeadingMatch(headingText: headingText, remainderLine: remLine)
     }
 
-    private struct HeadingMatch {
+    struct HeadingMatch {
         var level: Int
         var number: String?
         var text: String
@@ -749,6 +892,7 @@ enum BlockBuilder {
         guard !isBulletOrOrderedStart(t) else { return nil }
         // Headings don't usually end in sentence punctuation
         if t.hasSuffix(".") && !t.lowercased().hasPrefix("appendix") { return nil }
+        guard isPlausibleHeadingText(t) else { return nil }
 
         // Numbered: "3.2.1 ..." -> level 3, "3.2 ..." -> level 2, "1 ..." -> level 1
         if let m = matchRegex(#"^(\d+\.\d+\.\d+)\s+([A-Za-z].*)$"#, in: t) {
