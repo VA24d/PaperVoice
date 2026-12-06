@@ -2,7 +2,7 @@ import Foundation
 import SwiftSoup
 
 /// Converts LaTeXML `<math>` elements into `(latex, fallbackText)` pairs.
-enum MathMLConverter {
+public enum MathMLConverter {
     private static let subscriptMap: [Character: Character] = [
         "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
         "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
@@ -29,7 +29,7 @@ enum MathMLConverter {
     ]
 
     /// Extracts LaTeX from `alttext` (or TeX `<annotation>`) and renders MathML presentation children to readable Unicode.
-    static func convert(_ mathElement: Element) -> (latex: String?, fallbackText: String) {
+    public static func convert(_ mathElement: Element) -> (latex: String?, fallbackText: String) {
         let latex = extractLatex(from: mathElement)
         let rendered = renderChildren(of: mathElement)
             .replacingOccurrences(of: "\u{200B}", with: "")

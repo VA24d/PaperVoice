@@ -8,9 +8,12 @@ let package = Package(
     products: [
         .library(name: "PaperModel", targets: ["PaperModel"]),
         .library(name: "ArxivImport", targets: ["ArxivImport"]),
+        .library(name: "EPUBImport", targets: ["EPUBImport"]),
         .library(name: "PDFImport", targets: ["PDFImport"]),
         .library(name: "SpeechScript", targets: ["SpeechScript"]),
         .library(name: "NeuralTTS", targets: ["NeuralTTS"]),
+        .library(name: "PaperQA", targets: ["PaperQA"]),
+        .library(name: "Annotations", targets: ["Annotations"]),
     ],
     dependencies: [
         .package(url: "https://github.com/scinfu/SwiftSoup.git", from: "2.7.0"),
@@ -19,13 +22,23 @@ let package = Package(
     targets: [
         .target(name: "PaperModel"),
         .target(name: "ArxivImport", dependencies: ["PaperModel", "SwiftSoup"]),
+        .target(name: "EPUBImport", dependencies: ["PaperModel", "SwiftSoup", "ArxivImport"]),
         .target(name: "PDFImport", dependencies: ["PaperModel"]),
         .target(name: "SpeechScript", dependencies: ["PaperModel"]),
         .target(name: "NeuralTTS", dependencies: ["PaperModel", "FluidAudio"]),
+        .target(name: "PaperQA", dependencies: ["PaperModel", "SpeechScript"]),
+        .target(
+            name: "Annotations",
+            dependencies: ["PaperModel", "SpeechScript"],
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
 
         .testTarget(name: "ArxivImportTests", dependencies: ["ArxivImport"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "EPUBImportTests", dependencies: ["EPUBImport"]),
         .testTarget(name: "PDFImportTests", dependencies: ["PDFImport"]),
         .testTarget(name: "SpeechScriptTests", dependencies: ["SpeechScript"]),
         .testTarget(name: "NeuralTTSTests", dependencies: ["NeuralTTS"]),
+        .testTarget(name: "PaperQATests", dependencies: ["PaperQA", "ArxivImport"]),
+        .testTarget(name: "AnnotationsTests", dependencies: ["Annotations", "ArxivImport"]),
     ]
 )
