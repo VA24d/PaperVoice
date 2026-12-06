@@ -107,10 +107,13 @@ final class PlaybackController {
 
         stopPlaybackAndResetQueue()
         cancelPrewarm()
-        self.paper = paper
-        self.sectionTitleByBlockID = Self.computeSectionTitles(for: paper)
+        // Reading order (floats after their first mention) so block indices, prewarm context and
+        // the speech script all agree with what the reader shows.
+        let ordered = paper.inReadingOrder()
+        self.paper = ordered
+        self.sectionTitleByBlockID = Self.computeSectionTitles(for: ordered)
 
-        await buildScript(for: paper, resumeSavedProgress: true)
+        await buildScript(for: ordered, resumeSavedProgress: true)
     }
 
     func rebuildScriptForSettingsChange() async {

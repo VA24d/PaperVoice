@@ -23,12 +23,15 @@ public struct SpeechScriptBuilder: Sendable {
             settings: settings,
             verbalizer: verbalizer,
             tableSummarizer: tableSummarizer,
-            paper: paper
+            // Same order as the reader: floats follow the paragraph that first mentions them.
+            paper: paper.inReadingOrder()
         )
         return await builder.build()
     }
 
     /// Returns prose from the nearest preceding and following blocks around `index` for AI context.
+    /// `index` refers to `paper.blocks`; pass a paper already in reading order (`inReadingOrder()`)
+    /// so the context matches what `build(paper:)` uses.
     public static func surroundingContext(forBlockAt index: Int, in paper: Paper) -> String {
         guard paper.blocks.indices.contains(index) else { return "" }
 

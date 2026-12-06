@@ -610,3 +610,23 @@ struct ListeningFixTests {
         #expect(s.contains("and or"), "got: \(s)")
     }
 }
+
+@Suite struct ReadingOrderTests {
+    @Test func tableIsReadAfterTheParagraphThatMentionsIt() async {
+        var settings = SpeechSettings()
+        settings.tableMode = .captionOnly
+        let table = Table(label: "Table 1", caption: [.text("Macro F1 per language.", style: [])],
+                          rows: [[TableCell(content: [.text("A", style: [])])]], headerRowCount: 0)
+        let paper = Paper(title: "T", source: .pdfOnDevice, blocks: [
+            Block(id: "b0", kind: .heading(level: 1, number: "5", text: "Results")),
+            Block(id: "b1", kind: .table(table)),
+            Block(id: "b2", kind: .paragraph([.text("Our method wins, as Table 1 shows.", style: [])])),
+            Block(id: "b3", kind: .heading(level: 1, number: "6", text: "Discussion")),
+        ])
+        let utterances = await SpeechScriptBuilder(settings: settings).build(paper: paper)
+        let order = utterances.map(\.blockID).filter { $0 == "b1" || $0 == "b2" }
+        #expect(order.first == "b2")
+        #expect(order.last == "b1")
+        #expect(paper.inReadingOrder().blocks.map(\.id) == ["b0", "b2", "b1", "b3"])
+    }
+}

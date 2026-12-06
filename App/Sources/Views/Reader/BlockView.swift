@@ -1,5 +1,6 @@
 import PaperModel
 import SwiftUI
+import UIKit
 
 struct BlockView: View {
     let block: Block
@@ -9,6 +10,9 @@ struct BlockView: View {
     let fontSize: Double
     let lineSpacing: Double
     let footnotesByID: [String: Footnote]
+    var isCollapsibleHeading: Bool = false
+    var isCollapsed: Bool = false
+    var onToggleCollapse: (() -> Void)? = nil
     let onTapPlay: (Block) -> Void
     let onShowOriginalPage: (Int) -> Void
     let onOpenCrossRef: (String) -> Void
@@ -27,9 +31,21 @@ struct BlockView: View {
         .background(wholeBlockBackground)
         .contentShape(Rectangle())
         .onTapGesture {
-            onTapPlay(block)
+            if isCollapsibleHeading, let onToggleCollapse {
+                onToggleCollapse()
+            } else {
+                onTapPlay(block)
+            }
         }
         .contextMenu {
+            if isCollapsibleHeading, let onToggleCollapse {
+                Button(
+                    isCollapsed ? "Expand Section" : "Collapse Section",
+                    systemImage: isCollapsed ? "chevron.down" : "chevron.right"
+                ) {
+                    onToggleCollapse()
+                }
+            }
             Button("Play from here", systemImage: "play.fill") {
                 onTapPlay(block)
             }
@@ -176,8 +192,8 @@ struct BlockView: View {
 
     private func headingView(level: Int, number: String?, text: String) -> some View {
         let scale: Double = switch level {
-        case 1: 1.32
-        case 2: 1.15
+        case 1: 1.28
+        case 2: 1.13
         default: 1.03
         }
         let weight: Font.Weight = level <= 2 ? .bold : .semibold
@@ -186,15 +202,35 @@ struct BlockView: View {
         } else {
             text
         }
-        return Text(fullTitle)
-            .font(.system(size: fontSize * scale, weight: weight, design: .serif))
-            .foregroundStyle(theme.textColor)
-            .padding(.top, level == 1 ? 14 : 8)
-            .padding(.bottom, 2)
-            .padding(.horizontal, isBlockActive ? 6 : 0)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isBlockActive ? theme.highlightBackgroundColor : .clear)
-            )
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            nonHyphenatedHeadingText(fullTitle)
+                .font(.system(size: fontSize * scale, weight: weight, design: .serif))
+                .foregroundStyle(theme.textColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isCollapsibleHeading {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: max(12, fontSize * 0.65), weight: .semibold))
+                    .foregroundStyle(theme.mutedTextColor)
+                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                    .animation(.easeInOut(duration: 0.2), value: isCollapsed)
+            }
+        }
+        .padding(.top, level == 1 ? 14 : 8)
+        .padding(.bottom, 2)
+        .padding(.horizontal, isBlockActive ? 6 : 0)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isBlockActive ? theme.highlightBackgroundColor : .clear)
+        )
+    }
+
+    private func nonHyphenatedHeadingText(_ string: String) -> Text {
+        var attr = AttributedString(string)
+        let style = NSMutableParagraphStyle()
+        style.hyphenationFactor = 0
+        attr.uiKit.paragraphStyle = style
+        return Text(attr)
     }
 }

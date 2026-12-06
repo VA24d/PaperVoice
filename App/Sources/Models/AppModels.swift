@@ -169,8 +169,34 @@ enum ReaderTheme: String, CaseIterable, Codable, Identifiable {
 
 struct ReaderPreferences: Codable, Equatable {
     var theme: ReaderTheme = .light
-    var fontSize: Double = 18.0
-    var lineSpacing: Double = 6.0
+    var fontSize: Double = 19.0
+    var lineSpacing: Double = 7.0
+    var showSummaries: Bool = true
+    var focusMode: Bool = false
+
+    init(
+        theme: ReaderTheme = .light,
+        fontSize: Double = 19.0,
+        lineSpacing: Double = 7.0,
+        showSummaries: Bool = true,
+        focusMode: Bool = false
+    ) {
+        self.theme = theme
+        self.fontSize = fontSize
+        self.lineSpacing = lineSpacing
+        self.showSummaries = showSummaries
+        self.focusMode = focusMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = ReaderPreferences()
+        theme = (try? container.decodeIfPresent(ReaderTheme.self, forKey: .theme)) ?? defaults.theme
+        fontSize = try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? defaults.fontSize
+        lineSpacing = try container.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? defaults.lineSpacing
+        showSummaries = try container.decodeIfPresent(Bool.self, forKey: .showSummaries) ?? defaults.showSummaries
+        focusMode = try container.decodeIfPresent(Bool.self, forKey: .focusMode) ?? defaults.focusMode
+    }
 }
 
 struct PlaybackProgress: Codable, Equatable, Sendable {
