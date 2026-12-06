@@ -21,9 +21,9 @@ public struct PDFImporter: PaperImporter {
         let arxivID = stampArxivID
             ?? detectArxivID(in: document, pdfURL: pdfURL)
 
-        let metadataTitle = (document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
-            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let fallbackTitle = metadataTitle ?? pdfURL.deletingPathExtension().lastPathComponent
+        let metadataTitle = PDFTitleCleanup.usableMetadataTitle(
+            document.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)
+        let fallbackTitle = metadataTitle ?? PDFTitleCleanup.titleFromFileName(pdfURL)
 
         // 3. Per-page structural detection (tables, figures, equations, footnotes) + column ordering
         var processedPages: [PageProcessedElements] = []
@@ -149,5 +149,37 @@ public struct PDFImporter: PaperImporter {
             return (filename as NSString).substring(with: m.range(at: 1))
         }
         return nil
+    }
+}
+
+/// PDF producers often leave junk in the Title field ("original", "Microsoft Word - draft.docx", "untitled").
+enum PDFTitleCleanup {
+    private static let junkTitles: Set<String> = [
+        "original", "untitled", "title", "document", "book", "pdf", "none", "null", "unknown", "draft", "main", "paper",
+    ]
+
+    static func usableMetadataTitle(_ raw: String?) -> String? {
+        guard var title = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
+        if let r = title.range(of: #"^Microsoft (?:Word|PowerPoint) - "#, options: .regularExpression) {
+            title.removeSubrange(r)
+        }
+        let lower = title.lowercased()
+        if junkTitles.contains(lower) { return nil }
+        // File names and paths ("draft_v3.docx", "C:\\books\\x.pdf"), bare numbers and IDs.
+        if lower.range(of: #"\.(?:pdf|docx?|tex|dvi|ps|indd|qxd|rtf|txt)$"#, options: .regularExpression) != nil { return nil }
+        if title.contains("\\") || title.hasPrefix("/") { return nil }
+        if title.range(of: #"^[\d\W_]+$"#, options: .regularExpression) != nil { return nil }
+        if title.count < 4 || !title.contains(where: \.isLetter) { return nil }
+        return title
+    }
+
+    /// The file name without its extension and the import queue's "<UUID>-" prefix.
+    static func titleFromFileName(_ url: URL) -> String {
+        var name = url.deletingPathExtension().lastPathComponent
+        if let r = name.range(of: #"^[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}-"#, options: .regularExpression) {
+            name.removeSubrange(r)
+        }
+        name = name.replacingOccurrences(of: #"\(\d+\)$"#, with: "", options: .regularExpression)
+        return name.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)
     }
 }

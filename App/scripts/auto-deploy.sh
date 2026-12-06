@@ -67,7 +67,8 @@ want = sys.argv[2]
 found = False
 for d in devices:
     hw, conn, props = d.get("hardwareProperties", {}), d.get("connectionProperties", {}), d.get("deviceProperties", {})
-    if hw.get("reality") != "physical" or hw.get("platform") not in ("iOS", "iPadOS"):
+    # "reality" is missing while a device is locked or Developer Mode is off; only skip simulators.
+    if hw.get("reality") == "simulated" or hw.get("platform") not in ("iOS", "iPadOS"):
         continue
     if conn.get("pairingState") != "paired":
         continue

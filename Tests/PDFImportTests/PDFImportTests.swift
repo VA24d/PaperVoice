@@ -283,6 +283,26 @@ struct PDFImportUnitTests {
     }
 }
 
+@Suite("PDF title cleanup")
+struct PDFTitleCleanupTests {
+    @Test("Junk metadata titles are dropped; real ones are kept")
+    func metadataTitles() {
+        #expect(PDFTitleCleanup.usableMetadataTitle("original") == nil)
+        #expect(PDFTitleCleanup.usableMetadataTitle("  Untitled ") == nil)
+        #expect(PDFTitleCleanup.usableMetadataTitle("draft_v3.docx") == nil)
+        #expect(PDFTitleCleanup.usableMetadataTitle("12345") == nil)
+        #expect(PDFTitleCleanup.usableMetadataTitle("Microsoft Word - Ignition") == "Ignition")
+        #expect(PDFTitleCleanup.usableMetadataTitle("Fundamentals of Astrodynamics") == "Fundamentals of Astrodynamics")
+    }
+
+    @Test("File-name fallback drops the import queue prefix and copy suffixes")
+    func fileNames() {
+        let url = URL(fileURLWithPath: "/tmp/0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0-Ignition!(1).pdf")
+        #expect(PDFTitleCleanup.titleFromFileName(url) == "Ignition!")
+        #expect(PDFTitleCleanup.titleFromFileName(URL(fileURLWithPath: "/tmp/my_paper.pdf")) == "my paper")
+    }
+}
+
 @Suite("PDFImport link detection")
 struct PDFImportLinkTests {
     private func links(_ inlines: [Inline]) -> [(String, String)] {
