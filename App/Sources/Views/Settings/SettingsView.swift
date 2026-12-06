@@ -323,7 +323,7 @@ struct SettingsView: View {
         } header: {
             Text("Topics")
         } footer: {
-            Text("Topics are assigned on this device with Apple Intelligence. Edit a paper's topics from its context menu; your edits are kept when topics are re-sorted.")
+            Text("Topics are assigned on this device with Apple Intelligence. When a Gemini API key is set, sorting uses Gemini instead and sends only titles, authors and abstracts (or the first 1,500 characters) to Google. Edit a paper's topics from its context menu; your edits are kept when topics are re-sorted.")
         }
     }
 
@@ -419,7 +419,7 @@ struct SettingsView: View {
         Section("Reader Typography") {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Page Theme")
-                ReaderThemePicker(selection: $engineManager.readerPreferences.theme)
+                ReaderThemePicker(selection: $engineManager.readerPreferences.theme, dimLight: $engineManager.readerPreferences.dimLight)
             }
             .padding(.vertical, 4)
 

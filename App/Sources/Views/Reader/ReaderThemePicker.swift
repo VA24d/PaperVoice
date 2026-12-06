@@ -4,8 +4,24 @@ import SwiftUI
 struct ReaderThemePicker: View {
     @Binding var selection: ReaderTheme
     var showsLabels: Bool = true
+    /// When set, shows the Dim Light toggle and its footer under the swatches.
+    var dimLight: Binding<Bool>? = nil
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            swatches
+            if let dimLight {
+                Toggle("Dim Light", isOn: dimLight)
+                    .font(.subheadline)
+                Text("True Tone and the light sensor are handled by iOS; Dim Light follows your screen brightness.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var swatches: some View {
         HStack(spacing: 0) {
             ForEach(ReaderTheme.allCases) { theme in
                 Button {

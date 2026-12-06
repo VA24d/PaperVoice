@@ -133,12 +133,24 @@ enum ReaderTheme: String, CaseIterable, Codable, Identifiable {
     }
 
     /// Chrome (bars, sheets, menus, system text) scheme for the reader. Auto leaves the system in charge.
-    var preferredColorScheme: ColorScheme? {
+    var readerColorScheme: ColorScheme? {
         switch self {
         case .auto: nil
         case .white, .sepia: .light
         case .gray, .black: .dark
         }
+    }
+
+    /// The theme actually shown. Auto with Dim Light on drops to Gray (light mode) or Black (dark mode)
+    /// once the screen is dim enough; `isDim` carries the hysteresis state.
+    func resolved(dimLight: Bool, isDim: Bool, systemScheme: ColorScheme) -> ReaderTheme {
+        guard self == .auto, dimLight, isDim else { return self }
+        return systemScheme == .dark ? .black : .gray
+    }
+
+    /// Brightness thresholds with hysteresis: enter below `enter`, leave above `leave`.
+    static func dimThresholds(for scheme: ColorScheme) -> (enter: CGFloat, leave: CGFloat) {
+        scheme == .dark ? (0.15, 0.20) : (0.25, 0.30)
     }
 
     // MARK: Palette
@@ -276,14 +288,18 @@ struct ReaderPreferences: Codable, Equatable {
     var lineSpacing: Double = 7.0
     var showSummaries: Bool = true
     var focusMode: Bool = false
+    /// With Auto theme: switch to Gray (light) or Black (dark) when the screen is dim. Off by default.
+    var dimLight: Bool = false
 
     init(
         theme: ReaderTheme = .auto,
         fontSize: Double = 19.0,
         lineSpacing: Double = 7.0,
         showSummaries: Bool = true,
-        focusMode: Bool = false
+        focusMode: Bool = false,
+        dimLight: Bool = false
     ) {
+        self.dimLight = dimLight
         self.theme = theme
         self.fontSize = fontSize
         self.lineSpacing = lineSpacing
@@ -299,6 +315,7 @@ struct ReaderPreferences: Codable, Equatable {
         lineSpacing = try container.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? defaults.lineSpacing
         showSummaries = try container.decodeIfPresent(Bool.self, forKey: .showSummaries) ?? defaults.showSummaries
         focusMode = try container.decodeIfPresent(Bool.self, forKey: .focusMode) ?? defaults.focusMode
+        dimLight = try container.decodeIfPresent(Bool.self, forKey: .dimLight) ?? defaults.dimLight
     }
 }
 

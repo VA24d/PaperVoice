@@ -13,6 +13,35 @@ struct PDFFollowTarget: Equatable {
     var nonce: Int
 }
 
+/// PDFView whose internal scroll view gets explicit insets: the real safe area (toolbar on top, tab bar
+/// and mini player accessory at the bottom) plus a little air, so the first and last lines of a page can
+/// scroll clear of the overlays. Works in full-screen too, where the safe area shrinks.
+final class InsetPDFView: PDFView {
+    private var lastApplied: UIEdgeInsets = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let scroll = Self.findScrollView(in: self) else { return }
+        let safe = safeAreaInsets
+        let insets = UIEdgeInsets(top: safe.top + 8, left: 0, bottom: safe.bottom + 24, right: 0)
+        scroll.contentInsetAdjustmentBehavior = .never
+        guard insets != lastApplied else { return }
+        let atTop = scroll.contentOffset.y <= -lastApplied.top + 1
+        lastApplied = insets
+        scroll.contentInset = insets
+        scroll.verticalScrollIndicatorInsets = UIEdgeInsets(top: safe.top, left: 0, bottom: safe.bottom, right: 0)
+        if atTop { scroll.contentOffset.y = -insets.top }
+    }
+
+    private static func findScrollView(in view: UIView) -> UIScrollView? {
+        for sub in view.subviews {
+            if let s = sub as? UIScrollView { return s }
+            if let s = findScrollView(in: sub) { return s }
+        }
+        return nil
+    }
+}
+
 /// The original PDF shown in place of the reader content (no sheet).
 struct EmbeddedPDFView: UIViewRepresentable {
     let url: URL
@@ -24,8 +53,8 @@ struct EmbeddedPDFView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+    func makeUIView(context: Context) -> InsetPDFView {
+        let view = InsetPDFView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displayDirection = .vertical
@@ -51,7 +80,7 @@ struct EmbeddedPDFView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: PDFView, context: Context) {
+    func updateUIView(_ view: InsetPDFView, context: Context) {
         let c = context.coordinator
         c.parent = self
         guard follow != c.lastFollow else { return }
@@ -97,7 +126,7 @@ struct EmbeddedPDFView: UIViewRepresentable {
                 if target.mayScroll {
                     let rect = selection.bounds(for: page)
                     let inView = view.convert(rect, from: page)
-                    if !view.bounds.insetBy(dx: 0, dy: 60).contains(inView) {
+                    if !view.bounds.inset(by: UIEdgeInsets(top: view.safeAreaInsets.top + 60, left: 0, bottom: view.safeAreaInsets.bottom + 80, right: 0)).contains(inView) {
                         view.go(to: CGRect(x: rect.minX, y: rect.maxY + 80, width: rect.width, height: 1), on: page)
                     }
                 }

@@ -29,6 +29,9 @@ struct ReaderView: View {
     @Bindable var annotationStore: AnnotationStore
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// The system (outer) scheme: read here, above the reader's own colour-scheme override.
+    @Environment(\.colorScheme) private var systemColorScheme
+    @State private var isScreenDim = false
 
     @State private var hierarchy: ReaderLayout.Hierarchy
     @State private var collapsedHeadingIDs: Set<String>
@@ -116,7 +119,21 @@ struct ReaderView: View {
     }
 
     private var theme: ReaderTheme {
-        engineManager.readerPreferences.theme
+        let prefs = engineManager.readerPreferences
+        return prefs.theme.resolved(dimLight: prefs.dimLight, isDim: isScreenDim, systemScheme: systemColorScheme)
+    }
+
+    private func updateScreenDim() {
+        let prefs = engineManager.readerPreferences
+        guard prefs.theme == .auto, prefs.dimLight else {
+            if isScreenDim { isScreenDim = false }
+            return
+        }
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard let brightness = scene?.screen.brightness else { return }
+        let t = ReaderTheme.dimThresholds(for: systemColorScheme)
+        if isScreenDim, brightness > t.leave { isScreenDim = false }
+        else if !isScreenDim, brightness < t.enter { isScreenDim = true }
     }
 
     private var effectiveFontSize: Double {
@@ -807,6 +824,7 @@ struct ReaderView: View {
             .sheet(item: $noteEditorTarget) { target in
                 NoteEditorSheet(
                     excerpt: target.annotation.anchor.textQuote.exact,
+                    paper: paper,
                     annotation: target.annotation,
                     onSave: { updated in
                         annotationStore.upsert(updated, paper: paper)
@@ -885,8 +903,16 @@ struct ReaderView: View {
                 runFindSearch(proxy: proxy)
             }
         }
-        .preferredColorScheme(theme.preferredColorScheme)
+        .environment(\.colorScheme, theme.readerColorScheme ?? systemColorScheme)
+        .toolbarColorScheme(theme.readerColorScheme, for: .navigationBar)
         .tint(theme.accentColor)
+        .onAppear { updateScreenDim() }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in
+            updateScreenDim()
+        }
+        .onChange(of: engineManager.readerPreferences.theme) { _, _ in updateScreenDim() }
+        .onChange(of: engineManager.readerPreferences.dimLight) { _, _ in updateScreenDim() }
+        .onChange(of: systemColorScheme) { _, _ in updateScreenDim() }
         .onChange(of: paper) { _, newPaper in
             let updated = ReaderLayout.analyze(paper: newPaper)
             hierarchy = updated
@@ -1927,7 +1953,7 @@ private struct ReaderAppearancePopover: View {
             Text("Appearance")
                 .font(.headline)
 
-            ReaderThemePicker(selection: $preferences.theme)
+            ReaderThemePicker(selection: $preferences.theme, dimLight: $preferences.dimLight)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
