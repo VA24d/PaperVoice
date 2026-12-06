@@ -2,14 +2,15 @@
 
 An iPhone and iPad app that turns scientific-paper PDFs into a reflowed reading view and reads them aloud with an on-device neural voice (Kokoro-82M).
 
-Listen to [docs/kokoro-sample-r2vul.m4a](docs/kokoro-sample-r2vul.m4a) for 50 seconds of the voice reading a heading, a sentence, Equation 2 and a table row from the R2Vul paper.
+Listen to [docs/kokoro-sample-r2vul.m4a](docs/kokoro-sample-r2vul.m4a) for 41 seconds of the voice reading a heading, a sentence, Equation 2 and a table row from the R2Vul paper.
 
 ## What it does
 
 - If the PDF is an arXiv paper, the app downloads arXiv's HTML version. Tables keep their real cells and header rows, and every formula keeps its LaTeX.
 - Other PDFs are converted on the device with PDFKit and Apple's Vision document reader. Page headers, footers, page numbers and the arXiv margin stamp are removed, and two-column pages are read left column first.
-- Formulas are rendered with SwiftMath and spoken in words: `\mathcal{L}_{\text{SFT}}=-\frac{1}{n}\sum_{i=1}^{n}\log P(r_i^+ \mid x_i;\theta)` is read as "L sub S F T equals minus 1 over n the sum from i equals 1 to n of log P of r sub i superscript plus given x sub i, theta".
-- Tables are read caption-only or row by row ("Qwen2.5-0.5 billion / R2Vul: C sharp 82.80, JavaScript 74.60, …"), set in Settings.
+- Formulas are rendered with SwiftMath. By default the voice says what a formula means, in a sentence written by Apple's on-device model (Apple Intelligence). Settings can switch to reading the symbols: `\mathcal{L}_{\text{SFT}}=-\frac{1}{n}\sum_{i=1}^{n}\log P(r_i^+ \mid x_i;\theta)` becomes "L sub S F T equals minus 1 over n the sum from i equals 1 to n of log P of r sub i superscript plus given x sub i, theta". The app also reads the symbols when Apple Intelligence is off or takes longer than 4 seconds.
+- Tables get a one- or two-sentence spoken summary of what they show, from the same on-device model. Settings also offer the caption only, or every row ("Qwen 2.5, 0.5 billion, R 2 Vul: C sharp 82.80, JavaScript 74.60, …"). Explanations for the next five formulas and tables are prepared while you listen.
+- The reader uses 19 pt type on iPhone and 21 pt on iPad, in a centered column. Figures and tables move to just after the paragraph that first mentions them, and the voice reaches them at the same point. Each top-level section opens with a short "In short" card, and the paper with "Paper in short" (Apple Intelligence only). Tap a section heading to fold it; References and the appendix start folded. Focus mode dims everything except the paragraph being read.
 - Speech skips citations, footnote marks, references and the appendix by default. The sentence being read is highlighted, and the app saves your position in each paper.
 - Audio keeps playing in the background, with lock-screen and AirPods controls and speed from 0.75x to 2.5x.
 - The library holds any number of papers, with search, sort and collections. To sync between iPhone and iPad, pick a folder in Files (an iCloud Drive folder works).
