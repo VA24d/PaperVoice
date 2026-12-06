@@ -50,6 +50,8 @@ for d in devices:
     platform = hw.get("platform", "")
     if platform not in ("iOS", "iPadOS"):
         continue
+    if hw.get("reality") == "simulated":
+        continue
     dev_id = d.get("identifier", "")
     udid = hw.get("udid", "")
     name = props.get("name", "iOS Device")
