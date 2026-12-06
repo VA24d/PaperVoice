@@ -47,6 +47,7 @@ struct PaperVoiceApp: App {
                 }
                 await engineManager.refreshStates()
                 await syncService.syncIfConfigured(libraryStore: libraryStore)
+                libraryStore.importFromDropFolder()
                 #if DEBUG && targetEnvironment(simulator)
                 // Simulator testing: `simctl launch <dev> local.papervoice.app -importPaths a.pdf:b.pdf`
                 if let raw = UserDefaults.standard.string(forKey: "importPaths") {
@@ -63,6 +64,7 @@ struct PaperVoiceApp: App {
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
+                    libraryStore.importFromDropFolder()
                     Task {
                         await syncService.syncIfConfigured(libraryStore: libraryStore)
                     }

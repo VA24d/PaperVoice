@@ -137,6 +137,27 @@ final class LibraryStore {
 
     // MARK: - Multi-Import Queue (PDF & .papervoice)
 
+    /// `Documents/Import`, shown as "PaperVoice > Import" in the Files app and in Finder's device
+    /// file-sharing pane. PDFs and .papervoice packages put there are imported, then removed.
+    static var importFolderURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Import", isDirectory: true)
+    }
+
+    func importFromDropFolder() {
+        let fm = FileManager.default
+        let folder = Self.importFolderURL
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = ((try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { ["pdf", "papervoice"].contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for file in files {
+            enqueueImports(urls: [file])
+            if let last = importQueue.last, case .failed = last.status { continue }
+            try? fm.removeItem(at: file)
+        }
+    }
+
     func enqueueImports(urls: [URL]) {
         guard !urls.isEmpty else { return }
 
