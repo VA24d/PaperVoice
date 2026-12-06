@@ -1,4 +1,5 @@
 import Foundation
+import NeuralTTS
 import PaperModel
 import SwiftUI
 import UIKit
@@ -226,19 +227,7 @@ struct PlaybackProgress: Codable, Equatable, Sendable {
     var updatedAt: Date
 }
 
-enum VoiceEngineChoice: String, CaseIterable, Codable, Identifiable {
-    case kokoro
-    case apple
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .kokoro: "Kokoro Neural"
-        case .apple: "Apple System"
-        }
-    }
-}
+typealias VoiceEngineChoice = NeuralTTS.VoiceEngineChoice
 
 enum ImportPhase: Equatable, Sendable {
     case copyingPDF

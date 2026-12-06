@@ -150,4 +150,37 @@ func audioTrimEdges() {
         let rlaif = AcronymPhonemes.phonemes(for: .init(letters: ["R", "L", "A", "I", "F"], plural: false), letterPhonemes: letters)
         #expect(rlaif == "ˌɑɹɛlAˌIˈɛf")
     }
+
+    @Test("PocketEngine reports .notInstalled for an empty directory and only offers alba")
+    func pocketStateNotInstalledOnEmptyDir() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PaperVoice-PocketEmpty-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let engine = PocketEngine(modelDirectory: tempDir)
+        #expect(await engine.state() == .notInstalled)
+        #expect(await engine.voices().map(\.id) == ["alba"])
+        await #expect(throws: NeuralTTSError.modelNotInstalled) {
+            _ = try await engine.synthesize("Hello world.", voiceID: "alba", speed: 1.0)
+        }
+    }
+
+    @Test("PocketEngine.prepareText spaces unspaced acronyms but keeps words and Roman numerals")
+    func pocketPrepareText() {
+        let out = PocketEngine.prepareText("LLMs and GPT beat SAST on Section IV.")
+        #expect(out.contains("L L M's"))
+        #expect(out.contains("G P T"))
+        #expect(out.contains("SAST"))
+        #expect(out.contains("IV"))
+    }
+
+    @Test("VoiceEngineChoice decodes legacy values and falls back to kokoro for unknown ones")
+    func voiceEngineChoiceCodable() throws {
+        let dec = JSONDecoder()
+        let apple = try dec.decode([VoiceEngineChoice].self, from: Data(#"["apple","pocket","kokoro","future"]"#.utf8))
+        #expect(apple == [.apple, .pocket, .kokoro, .kokoro])
+        let enc = try JSONEncoder().encode(VoiceEngineChoice.pocket)
+        #expect(String(decoding: enc, as: UTF8.self) == "\"pocket\"")
+    }
 }
