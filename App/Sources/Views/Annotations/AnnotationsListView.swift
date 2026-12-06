@@ -183,6 +183,7 @@ struct AnnotationsListView: View {
         .sheet(item: $editingTarget) { item in
             NoteEditorSheet(
                 excerpt: item.annotation.anchor.textQuote.exact,
+                paper: item.paper,
                 annotation: item.annotation,
                 onSave: { updated in
                     annotationStore.upsert(updated, paper: item.paper)
@@ -299,11 +300,7 @@ struct AnnotationsListView: View {
                             .lineLimit(1)
                     }
 
-                    Text(annotation.anchor.textQuote.exact)
-                        .font(.subheadline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(4)
-                        .multilineTextAlignment(.leading)
+                    AnnotationExcerptView(annotation: annotation, paper: paper)
 
                     if let note = annotation.note, !note.isEmpty {
                         Text(note)

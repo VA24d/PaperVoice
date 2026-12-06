@@ -1,10 +1,12 @@
 import Annotations
+import PaperModel
 import PencilKit
 import SwiftUI
 import UIKit
 
 struct NoteEditorSheet: View {
     let excerpt: String
+    let paper: Paper?
     let initialAnnotation: Annotation
     let onSave: (Annotation) -> Void
     let onDelete: (() -> Void)?
@@ -24,11 +26,13 @@ struct NoteEditorSheet: View {
 
     init(
         excerpt: String,
+        paper: Paper? = nil,
         annotation: Annotation,
         onSave: @escaping (Annotation) -> Void,
         onDelete: (() -> Void)? = nil
     ) {
         self.excerpt = excerpt
+        self.paper = paper
         self.initialAnnotation = annotation
         self.onSave = onSave
         self.onDelete = onDelete
@@ -55,10 +59,15 @@ struct NoteEditorSheet: View {
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(selectedColor.swatchColor)
                                 .frame(width: 4)
-                            Text(excerpt)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(5)
+                            AnnotationExcerptView(
+                                annotation: initialAnnotation,
+                                paper: paper,
+                                fallbackText: excerpt,
+                                font: .callout,
+                                fontSize: 16,
+                                secondary: true,
+                                lineLimit: 5
+                            )
                         }
                         .padding(.vertical, 2)
                     }
