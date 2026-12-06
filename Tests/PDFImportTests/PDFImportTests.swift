@@ -328,6 +328,26 @@ struct PDFImportPostPassTests {
         } else { Issue.record("paragraph expected") }
         if case .heading(_, _, let text) = fixed[1].kind { #expect(text == "R2Vul: Distillation") }
     }
+    @Test("A table-of-contents 'Appendixes' entry early in a long document does not silence the rest")
+    func earlyBackMatterRepaired() {
+        func h(_ id: String, _ text: String, _ page: Int, _ role: BlockRole) -> Block {
+            Block(id: id, kind: .heading(level: 1, number: nil, text: text), role: role, pageIndex: page)
+        }
+        func p(_ id: String, _ page: Int, _ role: BlockRole) -> Block {
+            Block(id: id, kind: .paragraph([.text("Text.", style: [])]), role: role, pageIndex: page)
+        }
+        let blocks = [
+            h("h0", "Summary", 1, .body), p("p0", 1, .body),
+            h("h1", "Appendixes", 2, .appendix), p("p1", 2, .appendix),
+            h("h2", "Background", 4, .appendix), p("p2", 5, .appendix),
+            h("h3", "Appendix A. Costs", 30, .appendix), p("p3", 31, .appendix),
+        ]
+        let fixed = BlockBuilder.repairEarlyBackMatter(blocks: blocks)
+        #expect(fixed.map(\.role) == [.body, .body, .appendix, .appendix, .body, .body, .appendix, .appendix])
+        // Short papers keep their roles untouched.
+        let short = blocks.map { b -> Block in var b = b; b.pageIndex = min(b.pageIndex ?? 0, 9); return b }
+        #expect(BlockBuilder.repairEarlyBackMatter(blocks: short).map(\.role) == short.map(\.role))
+    }
 }
 
 @Suite("PDFImport Sample Paper Golden Tests")

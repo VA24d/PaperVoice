@@ -277,6 +277,11 @@ enum SentenceSplitter {
 
         let candidates = splitCandidates(in: trimmed, map: map)
         let targetLen = min(maxLength - 30, max(maxLength / 2, spoken.count / 2))
+        // Estimate each half's spoken length from its share of the source text instead of
+        // rendering every candidate: rendering runs the full normalizer, and long prose
+        // sentences have dozens of candidates. The recursive calls below measure for real.
+        let scale = Double(spoken.count) / Double(max(1, trimmed.count))
+        func estimatedLength(_ r: Range<Int>) -> Int { Int((Double(r.count) * scale).rounded()) }
 
         for tier in candidates {
             guard !tier.isEmpty else { continue }
@@ -288,8 +293,8 @@ enum SentenceSplitter {
                       let rightRange = map.trimmedRange(mid..<trimmed.upperBound) else {
                     continue
                 }
-                let leftLen = renderSpoken(leftRange).count
-                let rightLen = renderSpoken(rightRange).count
+                let leftLen = estimatedLength(leftRange)
+                let rightLen = estimatedLength(rightRange)
                 guard leftLen >= 15 && rightLen >= 15 else { continue }
 
                 if earliestSplit == nil {

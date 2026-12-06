@@ -493,6 +493,7 @@ enum BlockBuilder {
         blocks = coalesceAdjacentLists(blocks: blocks)
         blocks = resolveCrossReferences(blocks: blocks)
         blocks = restoreSmallCapsNames(blocks: blocks, title: title)
+        blocks = repairEarlyBackMatter(blocks: blocks)
 
         return Paper(
             title: title,
@@ -776,10 +777,47 @@ enum BlockBuilder {
         if lower.hasPrefix("appendix") || (currentRole == .references && (number?.first?.isLetter == true)) {
             return .appendix
         }
-        if currentRole == .front || currentRole == .abstract {
+        // Acknowledgements are one short section: the next ordinary heading is content again
+        // (in books the acknowledgements sit in the front matter, before chapter 1).
+        if currentRole == .front || currentRole == .abstract || currentRole == .acknowledgements {
             return .body
         }
         return currentRole
+    }
+
+    /// Back-matter roles (references, appendix) are sticky: everything after them is skipped by
+    /// speech. A long document that "enters" them in its first pages has only hit a table of
+    /// contents entry ("Appendixes" on page 2 of a report). Keep that one section as it is and
+    /// read the rest as body again, until a real "Appendix ..." / "References" heading.
+    static func repairEarlyBackMatter(blocks: [Block]) -> [Block] {
+        let pageCount = (blocks.compactMap(\.pageIndex).max() ?? 0) + 1
+        guard pageCount >= 20 else { return blocks }
+        let earlyLimit = max(3, pageCount / 5)
+        var out = blocks
+        var i = 0
+        while i < out.count {
+            let role = out[i].role
+            guard role == .references || role == .appendix,
+                  (out[i].pageIndex ?? 0) < earlyLimit else { i += 1; continue }
+            // Skip past the section that started the run.
+            var j = i + 1
+            while j < out.count, out[j].role == role, !isHeading(out[j]) { j += 1 }
+            while j < out.count, out[j].role == role {
+                if case .heading(_, let number, let text) = out[j].kind,
+                   nextRole(forHeading: text, number: number, currentRole: .body) != .body {
+                    break   // a real back-matter heading: the run stays from here
+                }
+                out[j].role = .body
+                j += 1
+            }
+            i = j
+        }
+        return out
+    }
+
+    private static func isHeading(_ block: Block) -> Bool {
+        if case .heading = block.kind { return true }
+        return false
     }
 
     // MARK: - Column Metrics & Paragraph Grouping

@@ -268,13 +268,19 @@ private struct ScriptAccumulator {
         var usedPrefix = false
 
         for (sIdx, sentenceRange) in sentences.enumerated() {
+            // The splitter measures each range by rendering it; keep those renders so the
+            // emit step below does not normalize the same text a second time.
+            var rendered: [Range<Int>: String] = [:]
             let subRanges = SentenceSplitter.splitIfTooLong(sentenceRange, in: map) { subRange in
-                self.renderSpoken(in: map, range: subRange, skipCitations: self.settings.skipCitations)
+                let text = self.renderSpoken(in: map, range: subRange, skipCitations: self.settings.skipCitations)
+                rendered[subRange] = text
+                return text
             }
 
             var emittedSentence = false
             for (cIdx, chunkRange) in subRanges.enumerated() {
-                var spoken = renderSpoken(in: map, range: chunkRange, skipCitations: settings.skipCitations)
+                var spoken = rendered[chunkRange]
+                    ?? renderSpoken(in: map, range: chunkRange, skipCitations: settings.skipCitations)
                 guard !spoken.isEmpty else { continue }
 
                 if !usedPrefix, let prefix = prefixForFirstUtterance, !prefix.isEmpty {
