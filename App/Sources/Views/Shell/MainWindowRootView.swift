@@ -10,6 +10,7 @@ struct MainWindowRootView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.macWindowIsFullScreen) private var macWindowIsFullScreen
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -368,15 +369,25 @@ struct MainWindowRootView: View {
                 }
             }
         }
-        .onChange(of: ReaderFullScreen.shared.isActive) { _, active in
-            // Full-screen reading hides the sidebar and content columns; leaving restores them.
-            if active {
-                columnVisibilityBeforeFullScreen = columnVisibility
-                columnVisibility = .detailOnly
-            } else if let saved = columnVisibilityBeforeFullScreen {
-                columnVisibility = saved
-                columnVisibilityBeforeFullScreen = nil
-            }
+        .onChange(of: ReaderFullScreen.shared.isActive) { _, _ in applyFocusColumns() }
+        .onChange(of: macWindowIsFullScreen) { _, _ in applyFocusColumns() }
+        .onChange(of: selectedPaperID) { _, _ in applyFocusColumns() }
+    }
+
+    /// Focus mode: the reader alone. iPad uses the reader's own full screen; the Mac follows the window's
+    /// system full screen, and only while a paper is open. Leaving restores the columns.
+    private func applyFocusColumns() {
+        #if targetEnvironment(macCatalyst)
+        let focus = macWindowIsFullScreen && selectedPaperID != nil
+        #else
+        let focus = ReaderFullScreen.shared.isActive
+        #endif
+        if focus {
+            if columnVisibilityBeforeFullScreen == nil { columnVisibilityBeforeFullScreen = columnVisibility }
+            columnVisibility = .detailOnly
+        } else if let saved = columnVisibilityBeforeFullScreen {
+            columnVisibility = saved
+            columnVisibilityBeforeFullScreen = nil
         }
     }
 

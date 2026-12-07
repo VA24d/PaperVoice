@@ -61,6 +61,13 @@ final class PlaybackController {
         return SentenceRangeResolver.anchor(for: utterance, in: paper)
     }
 
+    /// Estimated speech time left at the current speed, from the same timeline the lock screen uses.
+    var estimatedRemainingSeconds: Double? {
+        guard !utterances.isEmpty, let total = utteranceStartSeconds.last else { return nil }
+        let index = min(max(currentUtteranceIndex, 0), utteranceStartSeconds.count - 1)
+        return max(0, total - utteranceStartSeconds[index]) / max(speed, 0.1)
+    }
+
     var progressFraction: Double {
         guard utterances.count > 1 else { return utterances.isEmpty ? 0 : 1 }
         return Double(currentUtteranceIndex) / Double(utterances.count - 1)

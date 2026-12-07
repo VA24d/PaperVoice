@@ -6,6 +6,19 @@ import UIKit
 /// visible window title, and a minimum window size.
 private final class MacWindowConfiguratorView: UIView {
     var minimumSize = CGSize(width: 900, height: 600)
+    var onFullScreenChange: ((Bool) -> Void)?
+    private var lastFullScreen = false
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard onFullScreenChange != nil, let window, let screen = window.windowScene?.screen else { return }
+        // In system full screen the window fills the display; a zoomed window still leaves the menu bar
+        // and title bar out of its height.
+        let full = window.bounds.width >= screen.bounds.width - 2 && window.bounds.height >= screen.bounds.height - 2
+        guard full != lastFullScreen else { return }
+        lastFullScreen = full
+        onFullScreenChange?(full)
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -18,21 +31,43 @@ private final class MacWindowConfiguratorView: UIView {
 
 private struct MacWindowConfigurator: UIViewRepresentable {
     let minimumSize: CGSize
+    var onFullScreenChange: ((Bool) -> Void)?
 
     func makeUIView(context: Context) -> UIView {
         let view = MacWindowConfiguratorView()
         view.minimumSize = minimumSize
+        view.onFullScreenChange = onFullScreenChange
         view.isUserInteractionEnabled = false
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {}
+    func updateUIView(_ uiView: UIView, context: Context) {
+        (uiView as? MacWindowConfiguratorView)?.onFullScreenChange = onFullScreenChange
+    }
+}
+
+private struct MacWindowChromeModifier: ViewModifier {
+    let minimumSize: CGSize
+    let tracksFullScreen: Bool
+    @State private var isFullScreen = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.macWindowIsFullScreen, tracksFullScreen && isFullScreen)
+            .background(
+                MacWindowConfigurator(
+                    minimumSize: minimumSize,
+                    onFullScreenChange: tracksFullScreen ? { full in isFullScreen = full } : nil
+                )
+            )
+    }
 }
 
 extension View {
     /// Mac Catalyst window chrome (unified toolbar, title, minimum size). Apply once per window root.
-    func macWindowChrome(minimumSize: CGSize = CGSize(width: 900, height: 600)) -> some View {
-        background(MacWindowConfigurator(minimumSize: minimumSize))
+    /// `tracksFullScreen` (main window only) publishes system full screen as `\.macWindowIsFullScreen`.
+    func macWindowChrome(minimumSize: CGSize = CGSize(width: 900, height: 600), tracksFullScreen: Bool = false) -> some View {
+        modifier(MacWindowChromeModifier(minimumSize: minimumSize, tracksFullScreen: tracksFullScreen))
     }
 }
 

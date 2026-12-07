@@ -157,8 +157,18 @@ struct ReaderView: View {
         paper.source != .epub && FileManager.default.fileExists(atPath: libraryStore.originalPDFURL(for: paper.id).path)
     }
 
+    @Environment(\.macWindowIsFullScreen) private var macWindowIsFullScreen
+    @State private var pdfPageCount = 0
+
     private var fullScreen: ReaderFullScreen { ReaderFullScreen.shared }
-    private var isFullScreen: Bool { fullScreen.isActive }
+    /// Focus mode: custom full screen on iPhone/iPad, the window's system full screen on the Mac.
+    private var isFullScreen: Bool {
+        #if targetEnvironment(macCatalyst)
+        macWindowIsFullScreen
+        #else
+        fullScreen.isActive
+        #endif
+    }
     private var isPDFMode: Bool { contentMode == .pdf && hasOriginalPDF }
 
     private var pdfFileURL: URL {
@@ -168,8 +178,81 @@ struct ReaderView: View {
     }
 
     private func toggleFullScreen() {
-        guard ReaderFullScreen.isSupported else { return }
+        #if targetEnvironment(macCatalyst)
+        UIApplication.shared.sendAction(NSSelectorFromString("toggleFullScreen:"), to: nil, from: nil, for: nil)
+        #else
         withAnimation(.easeInOut(duration: 0.25)) { fullScreen.isActive.toggle() }
+        #endif
+    }
+
+    /// Tap-to-toggle is for iPhone and iPad; on the Mac the system owns full screen.
+    private func toggleFullScreenFromTap() {
+        #if !targetEnvironment(macCatalyst)
+        toggleFullScreen()
+        #endif
+    }
+
+    private static var isMac: Bool {
+        #if targetEnvironment(macCatalyst)
+        true
+        #else
+        false
+        #endif
+    }
+
+    // MARK: - Focus footer
+
+    /// Section the reader is in: the last heading at or before the first visible block.
+    private var currentSectionTitle: String? {
+        let anchor = (playback.paper?.id == paper.id && playback.isPlaying ? playback.currentBlockID : nil) ?? topVisibleBlockID
+        var title: String?
+        for block in paper.blocks {
+            if case .heading(_, _, let text) = block.kind { title = text }
+            if block.id == anchor { break }
+        }
+        return title
+    }
+
+    private var focusFooterText: String {
+        if isPDFMode {
+            let total = max(pdfPageCount, 1)
+            return "Page \(min(visiblePDFPage + 1, total)) of \(total)"
+        }
+        var parts: [String] = []
+        if let section = currentSectionTitle, !section.isEmpty { parts.append(section) }
+        let loaded = playback.paper?.id == paper.id && !playback.utterances.isEmpty
+        let fraction: Double
+        if loaded {
+            fraction = playback.progressFraction
+        } else if let top = topVisibleBlockID, let idx = paper.blocks.firstIndex(where: { $0.id == top }), paper.blocks.count > 1 {
+            fraction = Double(idx) / Double(paper.blocks.count - 1)
+        } else {
+            fraction = libraryStore.progressFraction(for: paper)
+        }
+        var progress = "\(Int((fraction * 100).rounded()))%"
+        if loaded, let seconds = playback.estimatedRemainingSeconds {
+            let minutes = max(1, Int((seconds / 60).rounded()))
+            progress += " \u{00B7} about \(minutes) min left"
+        }
+        parts.append(progress)
+        return parts.joined(separator: "  \u{2014}  ")
+    }
+
+    private var focusFooter: some View {
+        Text(focusFooterText)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: 680)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 6)
+            .task(id: isPDFMode) {
+                if isPDFMode, pdfPageCount == 0 {
+                    pdfPageCount = PDFDocument(url: pdfFileURL)?.pageCount ?? 0
+                }
+            }
+            .accessibilityLabel(focusFooterText)
     }
 
     /// First block on screen in reading order (top of the reader).
@@ -429,10 +512,11 @@ struct ReaderView: View {
                                 Color.clear
                                     .contentShape(Rectangle())
                                     .onTapGesture {
-                                        if isFullScreen { toggleFullScreen() }
+                                        if isFullScreen { toggleFullScreenFromTap() }
                                     }
                             }
                         }
+                        .scrollIndicators(isFullScreen || Self.isMac ? .visible : .automatic)
                         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.2) { ids in
                             topVisibleBlockIDs = Set(ids)
                         }
@@ -461,7 +545,7 @@ struct ReaderView: View {
                             onUserScroll: {
                                 if playback.isPlaying { isAutoScrollPaused = true }
                             },
-                            onTap: { toggleFullScreen() }
+                            onTap: { toggleFullScreenFromTap() }
                         )
                         .ignoresSafeArea(edges: isFullScreen ? .all : .bottom)
                         .transition(.opacity)
@@ -498,9 +582,12 @@ struct ReaderView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
 
-                        if !isFullScreen {
-                            MiniPlayerBar(playback: playback)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        MiniPlayerBar(playback: playback)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+
+                        if isFullScreen {
+                            focusFooter
+                                .transition(.opacity)
                         }
                     }
                     }
@@ -525,11 +612,16 @@ struct ReaderView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            #if targetEnvironment(macCatalyst)
+            .toolbarVisibility(.automatic, for: .navigationBar)
+            #else
             .toolbarVisibility(isFullScreen ? .hidden : .automatic, for: .navigationBar)
+            #endif
             .statusBarHidden(isFullScreen)
             .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
             .background {
                 // Lives outside the toolbar so the shortcut still works while the toolbar is hidden.
+                #if !targetEnvironment(macCatalyst)
                 if ReaderFullScreen.isSupported {
                     Button("Toggle Full Screen") { toggleFullScreen() }
                         .keyboardShortcut("f", modifiers: [.control, .command])
@@ -537,6 +629,7 @@ struct ReaderView: View {
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
                 }
+                #endif
             }
             .toolbar {
                 if hasOriginalPDF {
