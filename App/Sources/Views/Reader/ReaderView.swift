@@ -168,6 +168,7 @@ struct ReaderView: View {
     }
 
     private func toggleFullScreen() {
+        guard ReaderFullScreen.isSupported else { return }
         withAnimation(.easeInOut(duration: 0.25)) { fullScreen.isActive.toggle() }
     }
 
@@ -529,11 +530,13 @@ struct ReaderView: View {
             .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
             .background {
                 // Lives outside the toolbar so the shortcut still works while the toolbar is hidden.
-                Button("Toggle Full Screen") { toggleFullScreen() }
-                    .keyboardShortcut("f", modifiers: [.control, .command])
-                    .opacity(0)
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
+                if ReaderFullScreen.isSupported {
+                    Button("Toggle Full Screen") { toggleFullScreen() }
+                        .keyboardShortcut("f", modifiers: [.control, .command])
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
             }
             .toolbar {
                 if hasOriginalPDF {
@@ -557,12 +560,14 @@ struct ReaderView: View {
                         }
                         .accessibilityLabel("Outline")
 
-                        Button {
-                            toggleFullScreen()
-                        } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        if ReaderFullScreen.isSupported {
+                            Button {
+                                toggleFullScreen()
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            }
+                            .accessibilityLabel("Full Screen")
                         }
-                        .accessibilityLabel("Full Screen")
                     }
                     ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 }
@@ -652,8 +657,10 @@ struct ReaderView: View {
                             Button("Outline", systemImage: "list.bullet.indent") {
                                 showingOutline = true
                             }
-                            Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-                                toggleFullScreen()
+                            if ReaderFullScreen.isSupported {
+                                Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                                    toggleFullScreen()
+                                }
                             }
                             Button("Reading Appearance", systemImage: "textformat.size") {
                                 showingAppearance = true
