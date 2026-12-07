@@ -3,7 +3,7 @@ import Foundation
 import PDFKit
 import PaperModel
 import Vision
-#if canImport(AppKit)
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
 import AppKit
 #elseif canImport(UIKit)
 import UIKit

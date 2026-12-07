@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import PaperModel
-#if canImport(AppKit)
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
 import AppKit
 #elseif canImport(UIKit)
 import UIKit
@@ -67,7 +67,7 @@ private enum Dehyphenator {
 
     private static func isValidWord(_ word: String) -> Bool {
         guard word.count >= 2 else { return false }
-        #if canImport(AppKit)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
         let range = NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
         return range.location == NSNotFound
         #elseif canImport(UIKit)

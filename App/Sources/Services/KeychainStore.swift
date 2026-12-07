@@ -15,7 +15,17 @@ struct KeychainStore: Sendable {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-        ]
+        ].merging(Self.platformAttributes) { $1 }
+    }
+
+    /// The Mac build is ad-hoc signed and has no application identifier, so the data protection
+    /// keychain refuses it (errSecMissingEntitlement). It uses the login keychain instead.
+    private static var platformAttributes: [String: Any] {
+        #if targetEnvironment(macCatalyst)
+        [kSecUseDataProtectionKeychain as String: false]
+        #else
+        [:]
+        #endif
     }
 
     func read() -> String? {
@@ -37,7 +47,9 @@ struct KeychainStore: Sendable {
         guard status == errSecItemNotFound else { return false }
         var add = baseQuery
         add[kSecValueData as String] = data
+        #if !targetEnvironment(macCatalyst)
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        #endif
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 

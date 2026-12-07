@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFKit
-#if canImport(AppKit)
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
 import AppKit
 typealias PlatformFont = NSFont
 #elseif canImport(UIKit)
@@ -889,7 +889,7 @@ enum TextExtractor {
 
     private static func fontHasBoldTrait(_ font: PlatformFont?) -> Bool {
         guard let font else { return false }
-        #if canImport(AppKit)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
         return font.fontDescriptor.symbolicTraits.contains(.bold)
         #elseif canImport(UIKit)
         return font.fontDescriptor.symbolicTraits.contains(.traitBold)
@@ -900,7 +900,7 @@ enum TextExtractor {
 
     private static func fontHasItalicTrait(_ font: PlatformFont?) -> Bool {
         guard let font else { return false }
-        #if canImport(AppKit)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
         return font.fontDescriptor.symbolicTraits.contains(.italic)
         #elseif canImport(UIKit)
         return font.fontDescriptor.symbolicTraits.contains(.traitItalic)

@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFKit
-#if canImport(AppKit)
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
 import AppKit
 #elseif canImport(UIKit)
 import UIKit
@@ -299,7 +299,7 @@ enum EquationDetector {
     }
 
     private static func isDictionaryWord(_ word: String) -> Bool {
-        #if canImport(AppKit)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
         let range = NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
         return range.location == NSNotFound
         #elseif canImport(UIKit)
