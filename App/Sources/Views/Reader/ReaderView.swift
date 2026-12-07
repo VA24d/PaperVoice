@@ -788,6 +788,9 @@ struct ReaderView: View {
                 highlightCurrentSentence: {
                     highlightCurrentSpokenSentence()
                 },
+                toggleOriginalPDF: hasOriginalPDF ? {
+                    switchContentMode(to: contentMode == .pdf ? .reader : .pdf, proxy: proxy)
+                } : nil,
                 dismissSheet: {
                     dismissTopmostReaderOverlay()
                 }

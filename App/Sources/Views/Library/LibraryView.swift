@@ -204,6 +204,128 @@ struct LibraryView: View {
         return selectedCollectionName ?? "All Papers"
     }
 
+    @ToolbarContentBuilder
+    private var libraryToolbar: some ToolbarContent {
+        #if targetEnvironment(macCatalyst)
+        // One standard toolbar group on the Mac: sort, layout, and a single Add menu.
+        ToolbarItemGroup(placement: .primaryAction) {
+            if syncService.isSyncing {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            Menu {
+                Picker("Sort", selection: $sortOrder) {
+                    ForEach(LibrarySortOrder.allCases) { order in
+                        Text(order.displayName).tag(order)
+                    }
+                }
+            } label: {
+                Label("Sort", systemImage: "arrow.up.arrow.down")
+            }
+            .help("Sort")
+
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                    layoutModeRaw = (layoutMode == .grid ? LibraryLayoutMode.list : .grid).rawValue
+                }
+            } label: {
+                Label(
+                    layoutMode == .grid ? "List View" : "Grid View",
+                    systemImage: layoutMode == .grid ? LibraryLayoutMode.list.systemImage : LibraryLayoutMode.grid.systemImage
+                )
+            }
+            .help(layoutMode == .grid ? "Switch to list view" : "Switch to grid view")
+
+            Menu {
+                Button {
+                    showingFileImporter = true
+                } label: {
+                    Label("Import Documents…", systemImage: "doc.badge.plus")
+                }
+                Button {
+                    addFromLinkText = ""
+                    showingAddFromLink = true
+                } label: {
+                    Label("Add from Link…", systemImage: "link")
+                }
+            } label: {
+                Label("Add", systemImage: "plus")
+            }
+            .help("Add")
+        }
+        #else
+        ToolbarItemGroup(placement: .topBarLeading) {
+            Menu {
+                Picker("Sort", selection: $sortOrder) {
+                    ForEach(LibrarySortOrder.allCases) { order in
+                        Text(order.displayName).tag(order)
+                    }
+                }
+            } label: {
+                Label("Sort", systemImage: "arrow.up.arrow.down")
+            }
+
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                    layoutModeRaw = (layoutMode == .grid ? LibraryLayoutMode.list : .grid).rawValue
+                }
+            } label: {
+                Label(
+                    layoutMode == .grid ? "List View" : "Grid View",
+                    systemImage: layoutMode == .grid ? LibraryLayoutMode.list.systemImage : LibraryLayoutMode.grid.systemImage
+                )
+            }
+            .accessibilityLabel(layoutMode == .grid ? "Switch to list view" : "Switch to grid view")
+        }
+
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if syncService.isSyncing {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            Menu {
+                Button {
+                    showingFileImporter = true
+                } label: {
+                    Label("Import Files…", systemImage: "doc.badge.plus")
+                }
+                Button {
+                    addFromLinkText = ""
+                    showingAddFromLink = true
+                } label: {
+                    Label("Add from Link…", systemImage: "link")
+                }
+            } label: {
+                Label("Import", systemImage: "plus")
+            } primaryAction: {
+                showingFileImporter = true
+            }
+
+            if !isEmbeddedInSplitView {
+                Button {
+                    showingTopics = true
+                } label: {
+                    Label("Topics", systemImage: "square.stack.3d.up")
+                }
+
+                Button {
+                    showingAllHighlights = true
+                } label: {
+                    Label("Highlights & Notes", systemImage: "highlighter")
+                }
+
+                Button {
+                    showingSettings = true
+                } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
+            }
+        }
+        #endif
+    }
+
     private var anySheetPresented: Bool {
         showingSettings || showingAllHighlights || detailTargetPaper != nil || collectionTargetPaper != nil
     }
@@ -257,76 +379,7 @@ struct LibraryView: View {
             isPresented: $isSearchPresented,
             prompt: "Search title, author, or text"
         )
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarLeading) {
-                Menu {
-                    Picker("Sort", selection: $sortOrder) {
-                        ForEach(LibrarySortOrder.allCases) { order in
-                            Text(order.displayName).tag(order)
-                        }
-                    }
-                } label: {
-                    Label("Sort", systemImage: "arrow.up.arrow.down")
-                }
-
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                        layoutModeRaw = (layoutMode == .grid ? LibraryLayoutMode.list : .grid).rawValue
-                    }
-                } label: {
-                    Label(
-                        layoutMode == .grid ? "List View" : "Grid View",
-                        systemImage: layoutMode == .grid ? LibraryLayoutMode.list.systemImage : LibraryLayoutMode.grid.systemImage
-                    )
-                }
-                .accessibilityLabel(layoutMode == .grid ? "Switch to list view" : "Switch to grid view")
-            }
-
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if syncService.isSyncing {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-
-                Menu {
-                    Button {
-                        showingFileImporter = true
-                    } label: {
-                        Label("Import Files…", systemImage: "doc.badge.plus")
-                    }
-                    Button {
-                        addFromLinkText = ""
-                        showingAddFromLink = true
-                    } label: {
-                        Label("Add from Link…", systemImage: "link")
-                    }
-                } label: {
-                    Label("Import", systemImage: "plus")
-                } primaryAction: {
-                    showingFileImporter = true
-                }
-
-                if !isEmbeddedInSplitView {
-                    Button {
-                        showingTopics = true
-                    } label: {
-                        Label("Topics", systemImage: "square.stack.3d.up")
-                    }
-
-                    Button {
-                        showingAllHighlights = true
-                    } label: {
-                        Label("Highlights & Notes", systemImage: "highlighter")
-                    }
-
-                    Button {
-                        showingSettings = true
-                    } label: {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                }
-            }
-        }
+        .toolbar { libraryToolbar }
         .task(id: libraryStore.papers.map(\.id)) {
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
@@ -578,10 +631,13 @@ struct LibraryView: View {
                     }
 
                     if displayedPapers.isEmpty {
-                        emptyStateView
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 36)
-                            .padding(.horizontal, horizontalSectionPadding)
+                        // While an import runs, its progress card is the only thing shown.
+                        if libraryStore.importQueue.isEmpty {
+                            emptyStateView
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 36)
+                                .padding(.horizontal, horizontalSectionPadding)
+                        }
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: horizontalSizeClass == .regular ? 24 : 20) {
                             ForEach(displayedPapers) { paper in
@@ -688,10 +744,12 @@ struct LibraryView: View {
             }
 
             if displayedPapers.isEmpty {
-                Section {
-                    emptyStateView
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                if libraryStore.importQueue.isEmpty {
+                    Section {
+                        emptyStateView
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
                 }
             } else {
                 Section("\(sectionHeaderTitle) (\(displayedPapers.count))") {

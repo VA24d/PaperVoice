@@ -113,6 +113,9 @@ struct LibrarySidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) { TopicProgressPill(service: libraryStore.topicService) }
+        #if targetEnvironment(macCatalyst)
+        .navigationTitle("")
+        #else
         .navigationTitle("PaperVoice")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -133,6 +136,7 @@ struct LibrarySidebarView: View {
                 .accessibilityLabel("Import documents")
             }
         }
+        #endif
         .onDrop(of: PaperDropHandler.acceptedFileTypes, isTargeted: $isSidebarFileDropTargeted) { providers in
             PaperDropHandler.handleFileDrop(providers: providers, libraryStore: libraryStore)
         }

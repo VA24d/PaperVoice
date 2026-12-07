@@ -51,6 +51,9 @@ struct PaperReaderWindowView: View {
                 }
             }
         }
+        #if targetEnvironment(macCatalyst)
+        .macWindowChrome(minimumSize: CGSize(width: 640, height: 480))
+        #endif
         .fileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [.pdf, .papervoicePaper, .epubBook],

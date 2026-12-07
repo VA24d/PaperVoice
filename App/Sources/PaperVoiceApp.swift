@@ -33,6 +33,9 @@ struct PaperVoiceApp: App {
                     }
                 }
             }
+            #if targetEnvironment(macCatalyst)
+            .macWindowChrome()
+            #endif
             .onOpenURL { url in
                 if let text = LinkImportService.linkText(from: url) {
                     LinkImportService.shared.pendingLinkText = text
@@ -58,6 +61,17 @@ struct PaperVoiceApp: App {
             )
         }
         .handlesExternalEvents(matching: [PaperDragConstants.openPaperActivityType])
+
+        #if targetEnvironment(macCatalyst)
+        WindowGroup("Settings", id: "settings") {
+            MacSettingsWindowView(
+                engineManager: engineManager,
+                playback: playbackController,
+                libraryStore: libraryStore,
+                syncService: syncService
+            )
+        }
+        #endif
     }
 
     @MainActor
