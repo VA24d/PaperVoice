@@ -39,6 +39,7 @@ public struct EPUBImporter: Sendable {
             footnotes: result.footnotes
         )
         paper.coverImagePath = coverInfo?.relativePath
+        paper.documentDate = package.date.flatMap(PaperDate.fromEPUBDate)
         return paper
     }
 

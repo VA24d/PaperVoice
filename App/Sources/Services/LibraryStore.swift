@@ -4,6 +4,7 @@ import EPUBImport
 import Foundation
 import Observation
 import PDFImport
+import PDFKit
 import PaperModel
 import UniformTypeIdentifiers
 
@@ -74,6 +75,7 @@ final class LibraryStore {
         try? FileManager.default.createDirectory(at: self.papersRootURL, withIntermediateDirectories: true)
         loadLibrary()
         topicService.attach(to: self)
+        backfillDocumentDates()
     }
 
     var libraryMetadataURL: URL {
@@ -742,6 +744,41 @@ final class LibraryStore {
     }
 
     /// Files a document on the Papers or Books shelf. Writes paper.json so the choice syncs with the paper.
+    // MARK: - Document dates
+
+    /// Papers imported before `documentDate` existed get one from their arXiv ID or the
+    /// original PDF's metadata. EPUBs are skipped: their original file is not kept.
+    private func backfillDocumentDates() {
+        let jobs = papers
+            .filter { $0.documentDate == nil && $0.source != .epub }
+            .map { (id: $0.id, arxivID: $0.arxivID, pdfURL: originalPDFURL(for: $0.id)) }
+        guard !jobs.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            var found: [UUID: PaperDate] = [:]
+            for job in jobs {
+                var creation: Date?
+                var modification: Date?
+                if job.arxivID == nil, let document = PDFDocument(url: job.pdfURL) {
+                    creation = document.documentAttributes?[PDFDocumentAttribute.creationDateAttribute] as? Date
+                    modification = document.documentAttributes?[PDFDocumentAttribute.modificationDateAttribute] as? Date
+                }
+                if let date = PaperDate.best(arxivID: job.arxivID, pdfCreation: creation, pdfModification: modification) {
+                    found[job.id] = date
+                }
+            }
+            guard !found.isEmpty else { return }
+            await self?.applyDocumentDates(found)
+        }
+    }
+
+    private func applyDocumentDates(_ dates: [UUID: PaperDate]) {
+        for (id, date) in dates {
+            guard let idx = papers.firstIndex(where: { $0.id == id }), papers[idx].documentDate == nil else { continue }
+            papers[idx].documentDate = date
+            try? Self.writePaper(papers[idx], to: paperDirectory(for: id))
+        }
+    }
+
     func setShelf(_ shelf: Shelf, for paper: Paper) {
         guard let idx = papers.firstIndex(where: { $0.id == paper.id }) else { return }
         var updated = papers[idx]

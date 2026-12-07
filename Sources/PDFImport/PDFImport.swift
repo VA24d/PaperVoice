@@ -135,7 +135,7 @@ public struct PDFImporter: PaperImporter {
         }
 
         // 4. Build Paper blocks, roles, paragraphs, citations, and cross-references
-        return BlockBuilder.buildPaper(
+        var paper = BlockBuilder.buildPaper(
             pages: processedPages,
             footnotes: allFootnotes,
             bodyFontSize: bodyFontSize,
@@ -143,6 +143,12 @@ public struct PDFImporter: PaperImporter {
             pdfMetadataTitle: metadataTitle,
             fallbackTitle: fallbackTitle
         )
+        let attributes = document.documentAttributes
+        paper.documentDate = PaperDate.best(
+            arxivID: paper.arxivID,
+            pdfCreation: attributes?[PDFDocumentAttribute.creationDateAttribute] as? Date,
+            pdfModification: attributes?[PDFDocumentAttribute.modificationDateAttribute] as? Date)
+        return paper
     }
 
     private func detectArxivID(in document: PDFDocument, pdfURL: URL) -> String? {

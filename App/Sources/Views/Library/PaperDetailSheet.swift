@@ -140,6 +140,12 @@ struct PaperDetailSheet: View {
                         .padding(.horizontal, 20)
                 }
 
+                if let date = paper.documentDate {
+                    Text(date.labelledText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
                 HStack(spacing: 8) {
                     Text("Opened \(libraryStore.lastOpenedDate(for: paper), style: .relative)")
                     Text("•")

@@ -80,7 +80,7 @@ final class LaTeXMLParser {
 
         resolveCrossReferences()
 
-        return Paper(
+        var paper = Paper(
             title: title,
             authors: authors,
             arxivID: arxivID,
@@ -88,6 +88,8 @@ final class LaTeXMLParser {
             blocks: blocks,
             footnotes: footnotes
         )
+        paper.documentDate = PaperDate.fromArxivID(arxivID)
+        return paper
     }
 
     // MARK: - Title & Authors

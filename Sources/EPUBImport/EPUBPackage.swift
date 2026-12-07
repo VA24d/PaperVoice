@@ -45,6 +45,8 @@ struct EPUBPackage {
     let opfPath: String
     let title: String?
     let authors: [String]
+    /// First `dc:date` in the package metadata, as written.
+    let date: String?
     let manifestByID: [String: ManifestItem]
     let manifestByPath: [String: ManifestItem]
     let spine: [SpineEntry]
@@ -82,6 +84,7 @@ struct EPUBPackage {
         let opfDoc = try SwiftSoup.parse(opfXML, "", Parser.xmlParser())
 
         var title: String?
+        var date: String?
         var creators: [(id: String?, name: String, role: String?)] = []
         var refinesRoles: [String: String] = [:]
         var coverMetaValue: String?
@@ -107,6 +110,11 @@ struct EPUBPackage {
                     if !candidate.isEmpty {
                         title = candidate
                     }
+                }
+            case "date":
+                if date == nil, isUnderMetadata(el) {
+                    let candidate = normalizeText((try? el.text()) ?? "")
+                    if !candidate.isEmpty { date = candidate }
                 }
             case "creator":
                 if isUnderMetadata(el) {
@@ -219,6 +227,7 @@ struct EPUBPackage {
             opfPath: opfPath,
             title: title,
             authors: authors,
+            date: date,
             manifestByID: manifestByID,
             manifestByPath: manifestByPath,
             spine: spine,

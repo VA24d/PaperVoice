@@ -2037,6 +2037,13 @@ struct ReaderView: View {
                     .foregroundStyle(theme.mutedTextColor)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            if let date = paper.documentDate {
+                Text(date.accessibilityText)
+                    .font(.system(size: max(13, effectiveFontSize * 0.78), design: .serif))
+                    .foregroundStyle(theme.mutedTextColor)
+                    .accessibilityLabel(date.labelledText)
+            }
         }
     }
 

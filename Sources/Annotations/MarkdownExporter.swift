@@ -51,6 +51,9 @@ public enum MarkdownExporter {
         if let arxivID = paper.arxivID, !arxivID.isEmpty {
             lines.append("arXiv:\(arxivID)")
         }
+        if let date = paper.documentDate {
+            lines.append(date.labelledText)
+        }
         lines.append("")
 
         if !issues.isEmpty {

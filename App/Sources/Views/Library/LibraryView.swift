@@ -1210,6 +1210,13 @@ private struct PaperGridCardView: View {
                 HStack(spacing: 6) {
                     SourceBadgeView(source: paper.source, compact: true)
 
+                    if let date = paper.documentDate {
+                        Text(date.displayText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
                     Spacer(minLength: 4)
 
                     Text(percentText)
@@ -1230,6 +1237,9 @@ private struct PaperGridCardView: View {
         var parts = [paper.title]
         if !paper.authors.isEmpty {
             parts.append("by \(paper.authors.prefix(2).joined(separator: ", "))")
+        }
+        if let date = paper.documentDate {
+            parts.append(date.accessibilityText)
         }
         parts.append(paper.source.badgeLabel)
         let pct = Int((progressFraction * 100).rounded())
@@ -1284,6 +1294,11 @@ private struct PaperRowView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             SourceBadgeView(source: paper.source, compact: true)
+                            if let date = paper.documentDate {
+                                Text(date.displayText)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                             Text(lastOpened, style: .relative)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -1300,6 +1315,14 @@ private struct PaperRowView: View {
                     HStack(spacing: 6) {
                         SourceBadgeView(source: paper.source, compact: true)
                             .fixedSize()
+
+                        if let date = paper.documentDate {
+                            Text(date.displayText)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
 
                         if let arxivID = paper.arxivID, !arxivID.isEmpty {
                             Text("arXiv:\(arxivID)")

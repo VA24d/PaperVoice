@@ -19,6 +19,9 @@ public struct Paper: Codable, Sendable, Identifiable, Hashable {
     /// Library topics (automatic or user-edited). Older paper.json decodes nil. Travels with the paper
     /// through the sync folder like `shelfOverride`.
     public var topics: TopicAssignment?
+    /// When the document was written or published (arXiv month, PDF or EPUB metadata).
+    /// Older paper.json decodes nil; the library fills it in from the original file.
+    public var documentDate: PaperDate?
 
     public init(id: UUID = UUID(), title: String, authors: [String] = [], arxivID: String? = nil,
                 source: ImportSource, blocks: [Block] = [], footnotes: [Footnote] = [], importedAt: Date = .now) {
