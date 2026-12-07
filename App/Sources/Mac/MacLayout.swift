@@ -1,5 +1,18 @@
 import SwiftUI
 
+#if targetEnvironment(macCatalyst)
+private struct MacDoubleClickOpenModifier: ViewModifier {
+    let paperID: UUID
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            TapGesture(count: 2).onEnded { openWindow(id: "paper-reader", value: paperID) }
+        )
+    }
+}
+#endif
+
 // Shared Mac Catalyst spacing. Every modifier is a no-op on iPhone and iPad, so call sites need no #if.
 extension View {
     /// Form root on the Mac: grouped style, taller rows, content centered at a readable width.
@@ -39,6 +52,31 @@ extension View {
     func macRowPadding(_ amount: CGFloat = 7) -> some View {
         #if targetEnvironment(macCatalyst)
         self.padding(.vertical, amount)
+        #else
+        self
+        #endif
+    }
+
+    /// Mac: double-click opens the paper in its own window. Single clicks are untouched (no added delay).
+    @ViewBuilder
+    func macOpenInWindowOnDoubleClick(_ paperID: UUID?) -> some View {
+        #if targetEnvironment(macCatalyst)
+        if let paperID {
+            modifier(MacDoubleClickOpenModifier(paperID: paperID))
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    /// Mac: tints the content only, so toolbar buttons (attached after this) stay plain instead of accent-filled.
+    /// Elsewhere it is a no-op and the caller applies the tint to the whole view.
+    @ViewBuilder
+    func macContentTint(_ color: Color) -> some View {
+        #if targetEnvironment(macCatalyst)
+        self.tint(color)
         #else
         self
         #endif

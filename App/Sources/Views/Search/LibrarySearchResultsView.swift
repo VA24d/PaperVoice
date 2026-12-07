@@ -57,6 +57,7 @@ struct LibrarySearchResultsView: View {
                                     hitRow(hit)
                                 }
                                 .buttonStyle(.plain)
+                                .macOpenInWindowOnDoubleClick(group.paper?.id)
                                 .disabled(group.paper == nil)
                             }
                         } header: {

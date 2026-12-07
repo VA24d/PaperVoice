@@ -182,7 +182,7 @@ struct ReaderView: View {
 
     private func toggleFullScreen() {
         #if targetEnvironment(macCatalyst)
-        UIApplication.shared.sendAction(NSSelectorFromString("toggleFullScreen:"), to: nil, from: nil, for: nil)
+        MacFullScreen.toggle()
         #else
         withAnimation(.easeInOut(duration: 0.25)) { fullScreen.isActive.toggle() }
         #endif
@@ -709,6 +709,7 @@ struct ReaderView: View {
                         .transition(.move(edge: .trailing))
                 }
             }
+            .macContentTint(theme.accentColor)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             #if targetEnvironment(macCatalyst)
@@ -1128,7 +1129,7 @@ struct ReaderView: View {
         }
         .environment(\.colorScheme, theme.readerColorScheme ?? systemColorScheme)
         .toolbarColorScheme(theme.readerColorScheme, for: .navigationBar)
-        .tint(theme.accentColor)
+        .tint(Self.isMac ? nil : theme.accentColor)
         .onAppear { updateScreenDim() }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in
             updateScreenDim()

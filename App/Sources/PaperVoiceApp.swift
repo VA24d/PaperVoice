@@ -34,7 +34,7 @@ struct PaperVoiceApp: App {
                 }
             }
             #if targetEnvironment(macCatalyst)
-            .macWindowChrome(tracksFullScreen: true)
+            .macWindowChrome(tracksFullScreen: true, showsTitle: false)
             #endif
             .onOpenURL { url in
                 if let text = LinkImportService.linkText(from: url) {

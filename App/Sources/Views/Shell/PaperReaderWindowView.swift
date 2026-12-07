@@ -52,7 +52,7 @@ struct PaperReaderWindowView: View {
             }
         }
         #if targetEnvironment(macCatalyst)
-        .macWindowChrome(minimumSize: CGSize(width: 640, height: 480))
+        .macWindowChrome(minimumSize: CGSize(width: 640, height: 480), tracksFullScreen: true)
         #endif
         .fileImporter(
             isPresented: $showingFileImporter,

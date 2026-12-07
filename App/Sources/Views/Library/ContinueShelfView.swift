@@ -87,6 +87,7 @@ struct ContinueShelfView<MenuContent: View>: View {
                             onOpen: { onOpen(item.paper) },
                             onResume: { onResume(item.paper) }
                         )
+                        .macOpenInWindowOnDoubleClick(item.paper.id)
                         .onDrag {
                             PaperDragConstants.makeItemProvider(for: item.paper)
                         }

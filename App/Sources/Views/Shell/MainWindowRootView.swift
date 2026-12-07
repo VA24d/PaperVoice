@@ -372,6 +372,18 @@ struct MainWindowRootView: View {
         .onChange(of: ReaderFullScreen.shared.isActive) { _, _ in applyFocusColumns() }
         .onChange(of: macWindowIsFullScreen) { _, _ in applyFocusColumns() }
         .onChange(of: selectedPaperID) { _, _ in applyFocusColumns() }
+        #if targetEnvironment(macCatalyst)
+        .onReceive(NotificationCenter.default.publisher(for: .macToggleFocusColumns)) { _ in
+            // Fallback when system full screen is unavailable: collapse or restore the columns.
+            if columnVisibility == .detailOnly {
+                columnVisibility = columnVisibilityBeforeFullScreen ?? .all
+                columnVisibilityBeforeFullScreen = nil
+            } else {
+                columnVisibilityBeforeFullScreen = columnVisibility
+                columnVisibility = .detailOnly
+            }
+        }
+        #endif
     }
 
     /// Focus mode: the reader alone. iPad uses the reader's own full screen; the Mac follows the window's

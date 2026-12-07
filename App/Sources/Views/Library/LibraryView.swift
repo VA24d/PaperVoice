@@ -692,6 +692,7 @@ struct LibraryView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .macOpenInWindowOnDoubleClick(paper.id)
                                 .onDrag {
                                     PaperDragConstants.makeItemProvider(for: paper)
                                 }
@@ -807,6 +808,7 @@ struct LibraryView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .macOpenInWindowOnDoubleClick(paper.id)
                         .hoverEffect(.highlight)
                         .listRowBackground(
                             isSelected ? Color.accentColor.opacity(0.14) : nil
