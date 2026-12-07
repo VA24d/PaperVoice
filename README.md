@@ -7,7 +7,7 @@
 
 <h1 align="center">PaperVoice</h1>
 
-<p align="center">Research papers and books, read aloud on your iPhone and iPad.</p>
+<p align="center">Research papers and books, read aloud on your iPhone, iPad and Mac.</p>
 
 <p align="center">
 <a href="https://papervoice-app.github.io">Website</a> ·
@@ -68,6 +68,7 @@
 * Switch between the reflowed text and the original PDF at the same spot; in the PDF, the page follows the voice
 * Five themes like Apple Books: Auto, White, Sepia, Gray and Black; with Dim Light on, Auto turns gray or black when you lower the screen brightness
 * Full screen reading (⌃⌘F on iPad); tap to bring the controls back
+* On the Mac, full screen is a focus mode on one paper: the library columns hide and a footer shows the section, percent read and time left
 
 **Highlights and notes**
 * Highlight a sentence, a table row or a whole formula in one or two taps, in five colours
@@ -86,7 +87,12 @@
 * Topics sorted on the device with Apple Intelligence, such as Software Engineering › Agentic Testing; edit any paper's topics yourself
 * Similar Papers, Cited by and References for any paper, from Semantic Scholar and OpenAlex
 * iPad sidebar, split view, multiple windows, drag and drop and keyboard shortcuts
-* Sync between iPhone and iPad through any folder in Files, such as iCloud Drive
+* Sync between iPhone, iPad and Mac through any folder, such as iCloud Drive
+
+**Mac**
+* A Mac app for Apple Silicon, built from the same code with Mac Catalyst
+* One window toolbar with an Add menu, and menu bar commands for Add from Link, Toggle Original PDF, Play/Pause and speed
+* A Settings window on ⌘,
 
 Listen to [41 seconds of the voice](docs/kokoro-sample-r2vul.m4a) reading a heading, a sentence, an equation and a table row from the R2Vul paper.
 
@@ -94,7 +100,8 @@ Listen to [41 seconds of the voice](docs/kokoro-sample-r2vul.m4a) reading a head
 
 The [install page](https://papervoice-app.github.io/install/) walks through it step by step. The guides below cover every option in detail.
 
-* **Mac:** [docs/install-mac.md](docs/install-mac.md). Use SideStore or AltStore, or build with Xcode and let the Mac renew the app over Wi-Fi.
+* **Mac app:** download `PaperVoice-mac.zip` from [Releases](https://github.com/papervoice-app/PaperVoice/releases/latest/download/PaperVoice-mac.zip), unzip it and move PaperVoice to Applications. It is not notarized, so the first launch needs [one extra step](docs/install-mac.md#the-mac-app); see [docs/install-mac.md](docs/install-mac.md#the-mac-app). Apple Silicon and macOS 26 or later.
+* **From a Mac, to the phone:** [docs/install-mac.md](docs/install-mac.md). Use SideStore or AltStore, or build with Xcode and let the Mac renew the app over Wi-Fi.
 * **Windows:** [docs/install-windows.md](docs/install-windows.md). Use SideStore, AltStore or Sideloadly.
 * **Already have SideStore or AltStore?** Add this source, then tap **Get**:
 
@@ -136,10 +143,11 @@ The [install page](https://papervoice-app.github.io/install/) walks through it s
 | `make project` | Generate `App/PaperVoice.xcodeproj` |
 | `make sim` | Build for the iOS Simulator |
 | `make device` | Build and install on a connected or Wi-Fi-paired device |
+| `make mac` | Build the Mac app and install it to /Applications |
 | `make ipa` | Build an IPA, unsigned unless `DEVELOPMENT_TEAM` is set |
 | `make icon` | Regenerate the app icon from `App/scripts/render-icon.py` |
 
-Releases are built by GitHub Actions: push a `v*` tag and `.github/workflows/release.yml` publishes `PaperVoice.ipa` and the SideStore source.
+Releases are built by GitHub Actions: push a `v*` tag and `.github/workflows/release.yml` publishes `PaperVoice.ipa`, the SideStore source and `PaperVoice-mac.zip`.
 
 ### Project layout
 

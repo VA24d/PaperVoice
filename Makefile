@@ -1,4 +1,4 @@
-.PHONY: project device ipa sim icon auto-deploy-install auto-deploy-uninstall auto-deploy-now
+.PHONY: project device ipa mac sim icon auto-deploy-install auto-deploy-uninstall auto-deploy-now
 
 project:
 	cd App && xcodegen generate
@@ -8,6 +8,10 @@ device:
 
 ipa:
 	./App/scripts/build-ipa.sh
+
+# Build the Mac app and install it to /Applications (Apple Silicon, ad-hoc signed).
+mac:
+	./App/scripts/build-mac.sh --install
 
 sim: project
 	xcodebuild \

@@ -1,8 +1,10 @@
-# Installing PaperVoice from a Mac
+# Installing PaperVoice on and from a Mac
+
+PaperVoice also runs on the Mac. [The Mac app](#the-mac-app) is covered first. The rest of this guide is for installing the iPhone and iPad app from a Mac.
 
 A shorter version of this guide is on the website: [papervoice-app.github.io/install](https://papervoice-app.github.io/install/).
 
-Pick one option. 1 and 2 put an app store on the iPhone that renews PaperVoice for you. 3 builds the app from source, and 4 lets the Mac renew it over Wi-Fi.
+For the phone, pick one option. 1 and 2 put an app store on the iPhone that renews PaperVoice for you. 3 builds the app from source, and 4 lets the Mac renew it over Wi-Fi.
 
 | Option | You need | Renewal every 7 days |
 |---|---|---|
@@ -84,3 +86,30 @@ The phone has to be on the same Wi-Fi network and unlocked while the install run
 
 Environment variables for `make auto-deploy-install`: `INTERVAL_HOURS` (default 6), `BRANCH` (default `main`), `REPO_URL` (default this checkout's `origin`), `DEVICE_ID`. `RENEW_HOURS` (default 48) is read at run time. The log is `~/Library/Application Support/PaperVoice/auto-deploy/auto-deploy.log`.
 
+## The Mac app
+
+The Mac app is the iPhone and iPad app built for the Mac with Mac Catalyst. It runs on Apple Silicon Macs with macOS 26 or later; Intel Macs are not supported. It is sandboxed, signed ad hoc and not notarized.
+
+1. Download [PaperVoice-mac.zip](https://github.com/papervoice-app/PaperVoice/releases/latest/download/PaperVoice-mac.zip) from the latest [release](https://github.com/papervoice-app/PaperVoice/releases).
+2. Unzip it and drag **PaperVoice** into **Applications**.
+3. Open it. macOS blocks the first launch because the app is not notarized. Use any one of these:
+   - Right-click PaperVoice in Applications, choose **Open**, then click **Open** in the dialog.
+   - Open **System Settings > Privacy & Security**, scroll to the message about PaperVoice and click **Open Anyway**.
+   - Remove the quarantine flag in Terminal:
+     ```bash
+     xattr -dr com.apple.quarantine /Applications/PaperVoice.app
+     ```
+
+You only do this once. An ad-hoc signature does not expire, so the app needs no weekly renewal.
+
+**Updating.** Download the new zip and replace the app in Applications, or build from source with Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
+
+```bash
+make mac
+```
+
+`make mac` runs `App/scripts/build-mac.sh --install`. It quits PaperVoice if it is running and replaces `/Applications/PaperVoice.app`. `App/scripts/build-mac.sh --zip` writes `App/build/PaperVoice-mac.zip` instead.
+
+**Where your data is.** The library, highlights and settings live in the app's sandbox container under `~/Library/Containers`. Deleting the app from Applications leaves the container behind.
+
+**Sync.** The Mac app does not sync with your phone on its own. To share a library, choose the same sync folder on both devices in Settings, for example a folder in iCloud Drive.

@@ -1,4 +1,5 @@
 # Builds an unsigned PaperVoice.ipa and publishes it with an AltStore/SideStore source file.
+# A second job builds the Mac Catalyst app and adds PaperVoice-mac.zip to the same release.
 #
 # Push a tag (git tag v1.2.0 && git push origin v1.2.0) or run it from the Actions tab.
 # People install from https://github.com/<owner>/<repo>/releases/latest/download/altstore-source.json
@@ -80,3 +81,50 @@ jobs:
             gh release create "$tag" --target "$GITHUB_SHA" --title "PaperVoice $VERSION" --generate-notes
           fi
           gh release upload "$tag" App/build/PaperVoice.ipa App/build/altstore-source.json --clobber
+
+  mac:
+    # Runs after the IPA job so the release already exists when the zip is uploaded.
+    needs: ipa
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest
+
+      - name: Version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then v="${GITHUB_REF_NAME#v}"; else v="${{ inputs.version }}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build Mac app
+        run: |
+          xcodebuild -version
+          set -o pipefail
+          # Keep the full xcodebuild output as an artifact and print the errors.
+          if ! ./App/scripts/build-mac.sh --zip > build-mac.log 2>&1; then
+            grep -E "error:|\*\* (ARCHIVE|BUILD) FAILED" build-mac.log | sort -u | head -60
+            exit 1
+          fi
+          tail -3 build-mac.log
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-mac
+          path: build-mac.log
+          if-no-files-found: ignore
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: gh release upload "v$VERSION" App/build/PaperVoice-mac.zip --clobber
