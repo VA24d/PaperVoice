@@ -24,6 +24,22 @@ struct ContinueShelfView<MenuContent: View>: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private static var headerGap: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        12
+        #else
+        10
+        #endif
+    }
+
+    private static func cardGap(regular: Bool) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        return 20
+        #else
+        return regular ? 18 : 14
+        #endif
+    }
+
     private var effectivePadding: CGFloat {
         horizontalPadding ?? (horizontalSizeClass == .regular ? 24 : 16)
     }
@@ -42,7 +58,7 @@ struct ContinueShelfView<MenuContent: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Self.headerGap) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Continue")
                     .font(.title3.weight(.bold))
@@ -53,7 +69,7 @@ struct ContinueShelfView<MenuContent: View>: View {
             .padding(.horizontal, effectivePadding)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: horizontalSizeClass == .regular ? 18 : 14) {
+                HStack(spacing: Self.cardGap(regular: horizontalSizeClass == .regular)) {
                     ForEach(items) { item in
                         let entry = coverService.entry(for: item.paper.id)
                         let effectiveFraction = (activePlaybackPaperID == item.paper.id)
@@ -94,6 +110,14 @@ struct ContinueShelfView<MenuContent: View>: View {
 }
 
 private struct ContinueCardView: View {
+    fileprivate static var cardInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        16
+        #else
+        14
+        #endif
+    }
+
     let paper: Paper
     let entry: CoverEntry
     let progressFraction: Double
@@ -199,7 +223,7 @@ private struct ContinueCardView: View {
                     }
                 }
             }
-            .padding(14)
+            .padding(Self.cardInset)
         }
         .frame(width: cardWidth, alignment: .topLeading)
         .background(cardBackground)

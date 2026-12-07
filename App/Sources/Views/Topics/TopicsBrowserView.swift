@@ -111,10 +111,12 @@ struct TopicNodeView: View {
         }
         .sheet(item: $editingPaper) { paper in
             TopicEditorSheet(libraryStore: libraryStore, paper: paper)
+                .macSheetFrame(minWidth: 480, minHeight: 440, idealWidth: 520, idealHeight: 520)
         }
         .sheet(isPresented: $managingNode) {
             if let node {
                 TopicNodeEditorSheet(libraryStore: libraryStore, node: node)
+                    .macSheetFrame(minWidth: 460, minHeight: 360)
             }
         }
         .overlay(alignment: .bottom) { TopicProgressPill(service: libraryStore.topicService) }

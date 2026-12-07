@@ -74,16 +74,26 @@ struct LibrarySearchResultsView: View {
                             }
                             .textCase(nil)
                             .padding(.vertical, 2)
+                            .macRowPadding(4)
                         }
                     }
                 }
                 .listStyle(.insetGrouped)
+                .macListLayout(maxWidth: 820)
             }
         }
     }
 
+    private static var hitSpacing: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        12
+        #else
+        10
+        #endif
+    }
+
     private func hitRow(_ hit: LibrarySearchHit) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: Self.hitSpacing) {
             Image(systemName: iconName(for: hit.source))
                 .font(.caption)
                 .foregroundStyle(iconColor(for: hit.source))
@@ -103,6 +113,7 @@ struct LibrarySearchResultsView: View {
             }
         }
         .padding(.vertical, 2)
+        .macRowPadding(5)
         .contentShape(Rectangle())
     }
 

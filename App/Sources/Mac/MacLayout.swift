@@ -43,4 +43,24 @@ extension View {
         self
         #endif
     }
+
+    /// Sensible fixed size for a sheet on the Mac, where sheets would otherwise open at a cramped default.
+    @ViewBuilder
+    func macSheetFrame(minWidth: CGFloat = 520, minHeight: CGFloat = 480, idealWidth: CGFloat? = nil, idealHeight: CGFloat? = nil) -> some View {
+        #if targetEnvironment(macCatalyst)
+        self.frame(minWidth: minWidth, idealWidth: idealWidth, minHeight: minHeight, idealHeight: idealHeight)
+        #else
+        self
+        #endif
+    }
+
+    /// Centers content at a readable width inside a wide container (library cards, search results).
+    @ViewBuilder
+    func macReadableWidth(_ maxWidth: CGFloat = 820) -> some View {
+        #if targetEnvironment(macCatalyst)
+        self.frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
+        #else
+        self
+        #endif
+    }
 }

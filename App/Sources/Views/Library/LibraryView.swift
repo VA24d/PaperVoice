@@ -410,9 +410,11 @@ struct LibraryView: View {
                     }
                 }
             }
+            .macSheetFrame(minWidth: 600, minHeight: 560, idealWidth: 680, idealHeight: 680)
         }
         .sheet(item: $topicTarget) { paper in
             TopicEditorSheet(libraryStore: libraryStore, paper: paper)
+                .macSheetFrame(minWidth: 480, minHeight: 440, idealWidth: 520, idealHeight: 520)
         }
         .sheet(isPresented: $showingAllHighlights) {
             NavigationStack {
@@ -431,6 +433,7 @@ struct LibraryView: View {
                     }
                 }
             }
+            .macSheetFrame(minWidth: 600, minHeight: 540, idealWidth: 680, idealHeight: 680)
         }
         .onChange(of: externalImportTrigger) { _, _ in
             showingFileImporter = true
@@ -560,6 +563,11 @@ struct LibraryView: View {
     // MARK: - Grid Layout
 
     private var gridColumns: [GridItem] {
+        #if targetEnvironment(macCatalyst)
+        if !dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.adaptive(minimum: 168, maximum: 216), spacing: 24, alignment: .top)]
+        }
+        #endif
         if dynamicTypeSize.isAccessibilitySize {
             return [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 20, alignment: .top)]
         } else if horizontalSizeClass == .regular {
@@ -572,8 +580,32 @@ struct LibraryView: View {
     }
 
     private var horizontalSectionPadding: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        return 24
+        #else
+        return horizontalSizeClassPadding
+        #endif
+    }
+
+    private var horizontalSizeClassPadding: CGFloat {
         if isEmbeddedInSplitView { return 16 }
         return horizontalSizeClass == .regular ? 24 : 16
+    }
+
+    private static var gridRowSpacing: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        28
+        #else
+        24
+        #endif
+    }
+
+    private static var importCardInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        18
+        #else
+        14
+        #endif
     }
 
     private var gridBody: some View {
@@ -581,11 +613,12 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if !libraryStore.importQueue.isEmpty {
                     ImportQueueSectionView(libraryStore: libraryStore)
-                        .padding(14)
+                        .padding(Self.importCardInset)
                         .background(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(Color(.secondarySystemGroupedBackground))
                         )
+                        .macReadableWidth(720)
                         .padding(.horizontal, horizontalSectionPadding)
                 }
 
@@ -640,7 +673,7 @@ struct LibraryView: View {
                                 .padding(.horizontal, horizontalSectionPadding)
                         }
                     } else {
-                        LazyVGrid(columns: gridColumns, spacing: horizontalSizeClass == .regular ? 24 : 20) {
+                        LazyVGrid(columns: gridColumns, spacing: horizontalSizeClass == .regular ? Self.gridRowSpacing : 20) {
                             ForEach(displayedPapers) { paper in
                                 let entry = coverService.entry(for: paper.id)
                                 let fraction = effectiveProgressFraction(for: paper)
@@ -1119,8 +1152,24 @@ private struct PaperGridCardView: View {
         return "New"
     }
 
+    private static var titleGap: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        4
+        #else
+        3
+        #endif
+    }
+
+    private var cardSpacing: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        10
+        #else
+        8
+        #endif
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: cardSpacing) {
             PaperCoverArtView(
                 paper: paper,
                 entry: entry,
@@ -1135,7 +1184,7 @@ private struct PaperGridCardView: View {
             )
             .hoverEffect(.lift)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: Self.titleGap) {
                 Text(paper.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -1168,6 +1217,7 @@ private struct PaperGridCardView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        .macRowPadding(2)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityDescription)
@@ -1199,7 +1249,7 @@ private struct PaperRowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: rowSpacing) {
             if !dynamicTypeSize.isAccessibilitySize {
                 PaperCoverArtView(
                     paper: paper,
@@ -1290,7 +1340,16 @@ private struct PaperRowView: View {
             }
         }
         .padding(.vertical, 4)
+        .macRowPadding(4)
         .accessibilityElement(children: .combine)
+    }
+
+    private var rowSpacing: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        16
+        #else
+        12
+        #endif
     }
 }
 

@@ -159,6 +159,9 @@ struct ReaderView: View {
 
     @Environment(\.macWindowIsFullScreen) private var macWindowIsFullScreen
     @State private var pdfPageCount = 0
+    @State private var scrubFraction: Double?
+    @State private var scrubClearTask: Task<Void, Never>?
+    @Environment(\.openWindow) private var openWindow
 
     private var fullScreen: ReaderFullScreen { ReaderFullScreen.shared }
     /// Focus mode: custom full screen on iPhone/iPad, the window's system full screen on the Mac.
@@ -213,7 +216,21 @@ struct ReaderView: View {
         return title
     }
 
-    private var focusFooterText: String {
+    /// Block-based position (index of the current block among the displayed blocks, centred in its slot), so the
+    /// thumb agrees with `seekReader`. Falls back to stored progress when no block is known.
+    private var focusFraction: Double {
+        let blocks = hierarchy.displayBlocks
+        let count = blocks.count
+        let loaded = playback.paper?.id == paper.id && !playback.utterances.isEmpty
+        let anchorID: String? = (loaded ? playback.currentBlockID : nil) ?? topVisibleBlockID
+        if count > 0, let anchorID, let idx = blocks.firstIndex(where: { $0.id == anchorID }) {
+            return (Double(idx) + 0.5) / Double(count)
+        }
+        if loaded { return playback.progressFraction }
+        return libraryStore.progressFraction(for: paper)
+    }
+
+    private func focusFooterText(fraction overrideFraction: Double? = nil) -> String {
         if isPDFMode {
             let total = max(pdfPageCount, 1)
             return "Page \(min(visiblePDFPage + 1, total)) of \(total)"
@@ -221,16 +238,9 @@ struct ReaderView: View {
         var parts: [String] = []
         if let section = currentSectionTitle, !section.isEmpty { parts.append(section) }
         let loaded = playback.paper?.id == paper.id && !playback.utterances.isEmpty
-        let fraction: Double
-        if loaded {
-            fraction = playback.progressFraction
-        } else if let top = topVisibleBlockID, let idx = paper.blocks.firstIndex(where: { $0.id == top }), paper.blocks.count > 1 {
-            fraction = Double(idx) / Double(paper.blocks.count - 1)
-        } else {
-            fraction = libraryStore.progressFraction(for: paper)
-        }
+        let fraction = overrideFraction ?? focusFraction
         var progress = "\(Int((fraction * 100).rounded()))%"
-        if loaded, let seconds = playback.estimatedRemainingSeconds {
+        if loaded, overrideFraction == nil, let seconds = playback.estimatedRemainingSeconds {
             let minutes = max(1, Int((seconds / 60).rounded()))
             progress += " \u{00B7} about \(minutes) min left"
         }
@@ -238,21 +248,110 @@ struct ReaderView: View {
         return parts.joined(separator: "  \u{2014}  ")
     }
 
-    private var focusFooter: some View {
-        Text(focusFooterText)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(maxWidth: 680)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 6)
-            .task(id: isPDFMode) {
-                if isPDFMode, pdfPageCount == 0 {
-                    pdfPageCount = PDFDocument(url: pdfFileURL)?.pageCount ?? 0
-                }
+    private func focusFooter(proxy: ScrollViewProxy) -> some View {
+        let text = focusFooterText(fraction: scrubFraction)
+        return VStack(spacing: 6) {
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if !isPDFMode, paper.blocks.count > 1 {
+                focusScrubber(proxy: proxy)
             }
-            .accessibilityLabel(focusFooterText)
+        }
+        .frame(maxWidth: 680)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 6)
+        .task(id: isPDFMode) {
+            if isPDFMode, pdfPageCount == 0 {
+                pdfPageCount = PDFDocument(url: pdfFileURL)?.pageCount ?? 0
+            }
+        }
+        .onDisappear { clearScrub() }
+        .onChange(of: paper.id) { _, _ in clearScrub() }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func clearScrub() {
+        scrubClearTask?.cancel()
+        scrubClearTask = nil
+        scrubFraction = nil
+    }
+
+    /// Slim progress bar under the footer text. Click or drag to jump the reader (and playback) to that fraction of the blocks.
+    private func focusScrubber(proxy: ScrollViewProxy) -> some View {
+        let shown = min(max(scrubFraction ?? focusFraction, 0), 1)
+        let touchHeight: CGFloat = Self.isMac ? 20 : 44
+        return GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.25))
+                    .frame(height: scrubFraction == nil ? 4 : 6)
+                Capsule().fill(theme.accentColor)
+                    .frame(width: max(4, width * shown), height: scrubFraction == nil ? 4 : 6)
+            }
+            .frame(width: width, height: geo.size.height, alignment: .leading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        scrubClearTask?.cancel()
+                        scrubFraction = min(max(value.location.x / width, 0), 1)
+                    }
+                    .onEnded { value in
+                        let fraction = min(max(value.location.x / width, 0), 1)
+                        scrubFraction = fraction
+                        seekReader(toFraction: fraction, proxy: proxy)
+                        // Hold the scrubbed value until the scroll and playback position have caught up.
+                        scrubClearTask?.cancel()
+                        scrubClearTask = Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(600))
+                            guard !Task.isCancelled else { return }
+                            scrubFraction = nil
+                        }
+                    }
+            )
+        }
+        .frame(height: touchHeight)
+        .accessibilityElement()
+        .accessibilityLabel("Reading position")
+        .accessibilityValue("\(Int((focusFraction * 100).rounded())) percent")
+        .accessibilityAdjustableAction { direction in
+            let count = hierarchy.displayBlocks.count
+            guard count > 0 else { return }
+            let step = max(1, Int((Double(count) * 0.05).rounded()))
+            let current = min(count - 1, max(0, Int(focusFraction * Double(count))))
+            let target = min(count - 1, max(0, current + (direction == .increment ? step : -step)))
+            seekReader(toFraction: (Double(target) + 0.5) / Double(count), proxy: proxy)
+        }
+        .animation(.easeOut(duration: 0.12), value: scrubFraction == nil)
+    }
+
+    private func seekReader(toFraction fraction: Double, proxy: ScrollViewProxy) {
+        let blocks = hierarchy.displayBlocks
+        let count = blocks.count
+        guard count > 0 else { return }
+        let index = min(count - 1, max(0, Int(fraction * Double(count))))
+        let blockID = blocks[index].id
+        let loaded = playback.paper?.id == paper.id && !playback.utterances.isEmpty
+        if loaded {
+            let ids = Set(blocks[index...].map(\.id))
+            if let utteranceIndex = playback.utterances.firstIndex(where: { ids.contains($0.blockID) }) {
+                playback.jumpToUtterance(at: utteranceIndex, autoPlay: playback.isPlaying)
+            }
+        }
+        isAutoScrollPaused = !(loaded && playback.isPlaying)
+        let didExpand = expandSectionsContaining(blockID: blockID, includeSelfIfHeading: true)
+        // Reference runs render as one "refs-" segment; scroll to that group's ID.
+        var targetID = blockID
+        for segment in segments {
+            if case .references(let groupID, let refBlocks) = segment, refBlocks.contains(where: { $0.id == blockID }) {
+                targetID = groupID
+                break
+            }
+        }
+        scrollToBlock(targetID, anchor: .top, proxy: proxy, didExpand: didExpand)
     }
 
     /// First block on screen in reading order (top of the reader).
@@ -586,7 +685,7 @@ struct ReaderView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
 
                         if isFullScreen {
-                            focusFooter
+                            focusFooter(proxy: proxy)
                                 .transition(.opacity)
                         }
                     }
@@ -605,7 +704,7 @@ struct ReaderView: View {
                 if showingAsk && horizontalSizeClass == .regular {
                     Divider()
                     askPanelContent(proxy: proxy, isSidePanel: true)
-                        .frame(width: 380)
+                        .frame(width: Self.isMac ? 420 : 380)
                         .background(Color(.systemBackground))
                         .transition(.move(edge: .trailing))
                 }
@@ -842,7 +941,11 @@ struct ReaderView: View {
                         Divider()
 
                         Button("Voice & Speech Settings", systemImage: "slider.horizontal.3") {
+                            #if targetEnvironment(macCatalyst)
+                            openWindow(id: "settings")
+                            #else
                             showingSettings = true
+                            #endif
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -969,6 +1072,7 @@ struct ReaderView: View {
                         }
                     }
                 }
+                .macSheetFrame(minWidth: 560, minHeight: 520, idealWidth: 640, idealHeight: 640)
             }
             .sheet(isPresented: $showingOutline) {
                 OutlineSheet(
@@ -1008,6 +1112,7 @@ struct ReaderView: View {
             .sheet(isPresented: askSheetBinding) {
                 askPanelContent(proxy: proxy, isSidePanel: false)
                     .presentationDetents([.medium, .large])
+                    .macSheetFrame(minWidth: 520, minHeight: 420, idealWidth: 560, idealHeight: 680)
             }
             .onChange(of: pendingJumpBlockID) { _, blockID in
                 guard let blockID else { return }

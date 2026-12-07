@@ -19,6 +19,23 @@ struct AskView: View {
     @State private var showEngineSettings = false
     private var settings: GeminiSettings { GeminiSettings.shared }
 
+    /// Mac gets roomier insets; iPhone and iPad keep the original values.
+    private static var hInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        18
+        #else
+        14
+        #endif
+    }
+
+    private static var vInset: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        16
+        #else
+        12
+        #endif
+    }
+
     var body: some View {
         Group {
             if isSidePanel {
@@ -88,7 +105,7 @@ struct AskView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Close Ask Paper")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Self.hInset)
         .padding(.vertical, 10)
     }
 
@@ -114,8 +131,8 @@ struct AskView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, Self.hInset)
+                    .padding(.vertical, Self.vInset)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: qaService.messages.count) { _, _ in
@@ -145,7 +162,7 @@ struct AskView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Self.hInset)
         .padding(.vertical, 8)
         .background(Color.orange.opacity(0.10))
     }
@@ -164,7 +181,7 @@ struct AskView: View {
             }
             .font(.caption.weight(.semibold))
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Self.hInset)
         .padding(.vertical, 6)
         .background(Color.red.opacity(0.10))
     }
@@ -256,7 +273,7 @@ struct AskView: View {
                         .foregroundStyle(.white)
                         .textSelection(.enabled)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, Self.hInset)
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -347,7 +364,7 @@ struct AskView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, Self.hInset)
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
