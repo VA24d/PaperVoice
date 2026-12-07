@@ -225,6 +225,7 @@ struct NoteEditorSheet: View {
                     }
                 }
             }
+            .macFormLayout()
             .navigationTitle("Edit Note")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -355,6 +355,7 @@ struct LibraryView: View {
                     gridBody
                 } else {
                     listBody
+                        .macListLayout()
                 }
             }
             .refreshable {
@@ -1456,6 +1457,7 @@ struct PaperCollectionsSheet: View {
                     }
                 }
             }
+            .macListLayout(maxWidth: 720)
             .navigationTitle("Collections")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

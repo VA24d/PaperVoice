@@ -154,6 +154,7 @@ struct AnnotationsListView: View {
                 List {
                     ForEach(entries, id: \.annotation.id) { entry in
                         annotationRow(paper: entry.paper, annotation: entry.annotation)
+                            .macRowPadding(4)
                             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                 if let issue = entry.annotation.issue {
                                     Button {
@@ -203,6 +204,7 @@ struct AnnotationsListView: View {
                 annotationStore.loadAllAnnotations(for: papers)
             }
         }
+        .macListLayout()
         .navigationTitle(scopedPaper == nil ? "Highlights & Notes" : "Paper Highlights")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchQuery, prompt: "Search highlights, notes, tags")

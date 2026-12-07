@@ -68,6 +68,7 @@ struct TopicEditorSheet: View {
                     Text(sourceNote)
                 }
             }
+            .macFormLayout()
             .navigationTitle("Edit Topics")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -151,6 +152,7 @@ struct TopicNodeEditorSheet: View {
                     }
                 }
             }
+            .macFormLayout()
             .navigationTitle(node.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

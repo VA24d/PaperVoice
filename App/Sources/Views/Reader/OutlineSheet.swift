@@ -49,6 +49,7 @@ struct OutlineSheet: View {
                     .listStyle(.plain)
                 }
             }
+            .macListLayout(maxWidth: 720)
             .navigationTitle("Contents")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

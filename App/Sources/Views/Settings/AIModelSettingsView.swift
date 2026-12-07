@@ -41,6 +41,7 @@ struct AIModelSettingsView: View {
                 }
             }
         }
+        .macFormLayout()
         .navigationTitle("AI Model")
         .navigationBarTitleDisplayMode(.inline)
         .task {

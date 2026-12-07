@@ -52,6 +52,7 @@ struct SimilarPapersView: View {
                     Text("This paper's ID or title is sent to Semantic Scholar and OpenAlex to find related work. Nothing else is shared.")
                 }
             }
+            .macListLayout(maxWidth: 720)
             .navigationTitle("Similar Papers")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

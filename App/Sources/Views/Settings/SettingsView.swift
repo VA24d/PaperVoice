@@ -22,6 +22,7 @@ struct SettingsView: View {
             readerAppearanceSection
             aboutSection
         }
+        .macFormLayout()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(
@@ -121,6 +122,7 @@ struct SettingsView: View {
                 }
                 Slider(value: $engineManager.playbackSpeed, in: 0.75 ... 2.5, step: 0.05)
             }
+            .macRowPadding()
         } header: {
             Text("Voice & Playback")
         } footer: {
@@ -167,6 +169,7 @@ struct SettingsView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            .macRowPadding(4)
         }
     }
 
@@ -188,22 +191,42 @@ struct SettingsView: View {
     }
 
     private var appleRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: macRowSpacing(2)) {
+            #if targetEnvironment(macCatalyst)
+            // Plain title with a trailing check so the text starts at the same x as the rows above.
+            HStack {
+                Text("Apple System Voices")
+                Spacer()
+                Image(systemName: "checkmark.circle.fill")
+            }
+            .foregroundStyle(.green)
+            #else
             Label("Apple System Voices", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
+            #endif
             Text(engineManager.engineStatusLine(.apple))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+        .macRowPadding()
+    }
+
+    private func macRowSpacing(_ base: CGFloat) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        return base + 3
+        #else
+        return base
+        #endif
     }
 
     private func modelRow(_ choice: VoiceEngineChoice) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: macRowSpacing(4)) {
             modelRowBody(choice)
             Text(engineManager.engineStatusLine(choice))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+        .macRowPadding()
     }
 
     @ViewBuilder
@@ -212,13 +235,27 @@ struct SettingsView: View {
         let size = engineManager.estimatedDownloadSize(for: choice) ?? ""
         switch engineManager.state(for: choice) {
         case .ready:
+            #if targetEnvironment(macCatalyst)
+            HStack {
+                Text("\(name) Model Ready")
+                Spacer()
+                Image(systemName: "checkmark.circle.fill")
+            }
+            .foregroundStyle(.green)
+            #else
             Label("\(name) Model Ready", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
+            #endif
         case .notInstalled:
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
+                    #if targetEnvironment(macCatalyst)
+                    Text("\(name) (\(size))")
+                        .foregroundStyle(.secondary)
+                    #else
                     Label("\(name) (\(size))", systemImage: "arrow.down.circle")
                         .foregroundStyle(.secondary)
+                    #endif
                     Spacer()
                     Button("Download") {
                         Task { await engineManager.downloadModel(for: choice) }
@@ -231,7 +268,7 @@ struct SettingsView: View {
                 }
             }
         case .downloading(let progress):
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: macRowSpacing(6)) {
                 HStack {
                     Text("Downloading \(name)…")
                     Spacer()

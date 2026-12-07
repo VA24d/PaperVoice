@@ -69,6 +69,7 @@ struct AddFromLinkSheet: View {
                     Text("Only papers with a free copy can be added. arXiv papers import with real tables and equations.")
                 }
             }
+            .macFormLayout()
             .navigationTitle("Add from Link")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
