@@ -144,6 +144,45 @@ show_status() {
   echo "--- last log lines"; tail -5 "$LOG" 2>/dev/null || true
 }
 
+# Brings the build clone to the tip of $BRANCH (once per run).
+update_clone() {
+  [[ -n "${CLONE_READY:-}" ]] && return 0
+  if [[ ! -d "$CLONE/.git" ]]; then
+    git clone --quiet --branch "$BRANCH" "$REPO_URL" "$CLONE"
+  fi
+  git -C "$CLONE" fetch --quiet origin "$BRANCH"
+  git -C "$CLONE" reset --quiet --hard "origin/$BRANCH"
+  git -C "$CLONE" clean -qfdx -e App/.build -e App/.build-mac
+  CLONE_READY=1
+}
+
+# The Mac app (Apple Silicon only) is ad-hoc signed and never expires, so it is rebuilt only for new
+# commits. While PaperVoice is open on this Mac the install waits for the next run instead of quitting it.
+deploy_mac() {
+  local force="$1" mac_state="$STATE_DIR/state-mac" last="" head
+  [[ "${MAC_DEPLOY:-1}" == 1 && "$(uname -m)" == arm64 ]] || return 0
+  [[ -f "$mac_state" ]] && last="$(sed -n 's/^commit=//p' "$mac_state")"
+  if [[ "$force" != 1 && -d /Applications/PaperVoice.app && -n "$last" ]] \
+     && [[ -z "$remote_head" || "$remote_head" == "$last" ]]; then
+    return 0
+  fi
+  if pgrep -f "/Applications/PaperVoice.app/" >/dev/null; then
+    log "PaperVoice is open on this Mac; installing ${remote_head:0:7} on a later run"
+    return 0
+  fi
+  update_clone
+  head="$(git -C "$CLONE" rev-parse HEAD)"
+  log "building ${head:0:7} for this Mac"
+  if DERIVED_DATA="$STATE_DIR/mac-build" "$CLONE/App/scripts/build-mac.sh" --install >>"$LOG" 2>&1; then
+    printf 'commit=%s\ndeployed=%s\n' "$head" "$(date '+%Y-%m-%d %H:%M')" >"$mac_state"
+    log "installed ${head:0:7} on this Mac"
+    notify "Updated on this Mac" "Build ${head:0:7} is in Applications."
+  else
+    log "Mac build failed; see $LOG"
+    notify "Mac build failed" "See the auto-deploy log."
+  fi
+}
+
 run_deploy() {
   local force="$1"
   [[ -f "$CONFIG" ]] || { echo "Run make auto-deploy-install first." >&2; exit 1; }
@@ -170,6 +209,8 @@ run_deploy() {
 
   local remote_head
   remote_head="$(git ls-remote "$REPO_URL" "refs/heads/$BRANCH" 2>/dev/null | cut -f1)"
+
+  deploy_mac "$force" || true
 
   local devices
   if ! devices="$(reachable_devices)"; then
@@ -199,12 +240,7 @@ run_deploy() {
     profiles_for_app | while IFS='|' read -r f exp; do rm -f "$f"; done
   fi
 
-  if [[ ! -d "$CLONE/.git" ]]; then
-    git clone --quiet --branch "$BRANCH" "$REPO_URL" "$CLONE"
-  fi
-  git -C "$CLONE" fetch --quiet origin "$BRANCH"
-  git -C "$CLONE" reset --quiet --hard "origin/$BRANCH"
-  git -C "$CLONE" clean -qfdx -e App/.build
+  update_clone
 
   local entry head expiry failed=0
   head="$(git -C "$CLONE" rev-parse HEAD)"
